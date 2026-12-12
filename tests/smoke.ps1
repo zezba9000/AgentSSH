@@ -7,6 +7,7 @@ $otherMode = if ($Encrypt) { '' } else { '--encrypt' }
 $algorithm = if ($Encrypt) { 'chacha20-hmac-sha256' } else { 'none' }
 $dist = Join-Path (Split-Path $PSScriptRoot -Parent) 'dist'
 $temp = Join-Path ([IO.Path]::GetTempPath()) ("assh-" + [guid]::NewGuid())
+$localDir = "$temp-client"
 
 function Check($condition, $label) {
     if (!$condition) { throw "Failed: $label" }
@@ -51,7 +52,7 @@ function Read-Log($child) {
 }
 
 function Client($command, $code = 0, $lines = '', $clientMode = $mode) {
-    $child = Start-Child 'assh.exe' "$clientMode -p $port 127.0.0.1 $command"
+    $child = Start-Child 'assh.exe' "$clientMode -p $port 127.0.0.1 $command" $localDir
     try {
         $output = $child.StandardOutput.ReadToEndAsync()
         $bytes = [Text.Encoding]::UTF8.GetBytes($lines)
@@ -76,9 +77,35 @@ function Post($body, $expected = 200) {
     }
 }
 
+function Test-InterruptedUpload {
+    # Send one complete chunk and part of another, then close before EOF.
+    $tcp = [Net.Sockets.TcpClient]::new('127.0.0.1', $port)
+    try {
+        $tcp.ReceiveTimeout = 5000
+        $stream = $tcp.GetStream()
+        $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::ASCII)
+        $writer = [IO.StreamWriter]::new($stream, [Text.Encoding]::ASCII)
+        $writer.AutoFlush = $true
+        Check ($reader.ReadLine() -eq 'ASSH/1 PASSWORD') 'test client greeting'
+        $writer.WriteLine($script:password)
+        Check ($reader.ReadLine() -eq 'ASSH/1 READY') 'test client login'
+        $writer.WriteLine('push interrupted.bin')
+        Check ($reader.ReadLine() -eq 'OK 5') 'test upload accepted'
+        $ready = [char[]]::new(5)
+        Check ($reader.ReadBlock($ready, 0, 5) -eq 5 -and ($ready -join '') -eq 'READY') 'upload preflight'
+        $data = [byte[]](0, 3, 1, 0, 255, 0, 2, 42)
+        $stream.Write($data, 0, $data.Length)
+    } finally { $tcp.Dispose() }
+    # A subsequent request only succeeds once the single-session server has cleaned up.
+    Check ((Client 'pwd') -eq '/') 'server ready after interrupted upload'
+    Check (![IO.File]::Exists((Join-Path $temp 'interrupted.bin'))) 'no incomplete upload'
+    Check (![IO.Directory]::GetFiles($temp, '*.part').Length) 'no abandoned server staging files'
+}
+
 $server = $api = $null
 try {
     $port = Free-Port
+    [void][IO.Directory]::CreateDirectory($localDir)
     $sub = [IO.Directory]::CreateDirectory((Join-Path $temp 'some files'))
     [IO.File]::WriteAllText((Join-Path $sub.FullName 'note.txt'), "one`r`ntwo")
     foreach ($script:password in @($null, '')) {
@@ -97,7 +124,7 @@ try {
     Client 'ls' 1
     $script:password = 'smoke-test'
     Client 'status' 1 -clientMode $otherMode
-    Check ((Client 'status') -match "encryption=$algorithm files=read-only") 'transport and default file access'
+    Check ((Client 'status') -match "encryption=$algorithm files=read-create transfers=pull,push") 'transport and file access'
     Check ((Client 'ls') -eq 'some files/') 'ls uses the server working directory'
     $start = $temp.Replace('\', '/')
     $parent = $sub.Parent.Parent.FullName.Replace('\', '/')
@@ -147,13 +174,38 @@ try {
     Check ($shell.Contains("assh> /some files`r`nassh> /some files`r`nassh> one`r`ntwo")) "shell session: $shell"
     Check ((Client 'pwd') -eq '/') 'new session resets directory'
 
+    # Client and server run in separate directories. Include arbitrary binary
+    # bytes, multiple records and more than the 64 KiB text response limit.
+    $binary = [byte[]]::new(196613)
+    [Random]::new(1234).NextBytes($binary)
+    $source = Join-Path $localDir 'input file.bin'
+    [IO.File]::WriteAllBytes($source, $binary)
+    $hash = (Get-FileHash -LiteralPath $source).Hash
+    Check ((Client 'push "input file.bin" "some files/uploaded file.bin"') -eq 'Pushed 196613 bytes.') 'binary CLI push'
+    Check ((Get-FileHash -LiteralPath (Join-Path $sub.FullName 'uploaded file.bin')).Hash -eq $hash) 'remote bytes'
+    Check ((Client 'pull "some files/uploaded file.bin"') -eq 'Pulled 196613 bytes.') 'default pull basename'
+    Check ((Get-FileHash -LiteralPath (Join-Path $localDir 'uploaded file.bin')).Hash -eq $hash) 'local bytes'
+    [IO.File]::WriteAllBytes((Join-Path $localDir 'empty.bin'), [byte[]]::new(0))
+    $shell = Client 'shell' 0 "push empty.bin`r`npull empty.bin copy.bin`r`npwd`r`nexit`r`n"
+    Check ($shell.Contains("Pushed 0 bytes.`r`nassh> Pulled 0 bytes.`r`nassh> /")) 'empty shell transfer'
+    Check ((Get-Item -LiteralPath (Join-Path $localDir 'copy.bin')).Length -eq 0) 'empty file created'
+    Client 'push empty.bin ../outside.bin' 2
+    Client 'pull ../outside.bin copy2.bin' 2
+    Client 'push missing.bin' 2
+    Client 'pull "some files" folder.bin' 2
+    Client 'push "input file.bin" empty.bin' 2
+    Client 'pull empty.bin "input file.bin"' 2
+    Check ((Get-FileHash -LiteralPath $source).Hash -eq $hash) 'refuse local overwrite'
+    Check ((Get-Item -LiteralPath (Join-Path $temp 'empty.bin')).Length -eq 0) 'refuse remote overwrite'
+    if (!$Encrypt) { Test-InterruptedUpload }
+
     $httpPort = Free-Port
     $url = "http://127.0.0.1:$httpPort"
-    $api = Start-Child 'assh.exe' "-p $port $mode --http $httpPort 127.0.0.1"
+    $api = Start-Child 'assh.exe' "-p $port $mode --http $httpPort 127.0.0.1" $localDir
     Check ((Read-Log $api).Contains($url)) 'HTTP startup'
     Check ((Invoke-RestMethod "$url/status" -TimeoutSec 5).output -match "encryption=$algorithm ") 'GET status'
     Check ((Read-Log $api) -ceq 'assh> status') 'HTTP command visible at prompt'
-    Check ((Read-Log $api) -match 'files=read-only') 'HTTP output visible'
+    Check ((Read-Log $api) -match 'transfers=pull,push') 'HTTP output visible'
     Check ((Post '{"command":"cd some files"}') -eq '/some files') 'HTTP cd'
     Check ((Post '{"command":"cat note.txt"}') -ceq "one`r`ntwo") 'HTTP session and newlines'
     Check ((Post '{"command":"echo \"hi\" \\ \u00e9 \ud83d\ude00"}') -ceq
@@ -161,10 +213,21 @@ try {
     Post '{"command":"echo one\npwd"}' 400
     Post '{"command":"pwd","extra":true}' 400
     Post '{"command":"unknown"}' 422
+    Check ((Post '{"command":"push \"input file.bin\" result.bin"}') -ceq 'Pushed 196613 bytes.') 'HTTP upload status only'
+    Check ((Get-FileHash -LiteralPath (Join-Path $sub.FullName 'result.bin')).Hash -eq $hash) 'HTTP push in remote cwd'
+    Check ((Post '{"command":"pull result.bin \"output file.bin\""}') -ceq 'Pulled 196613 bytes.') 'HTTP download status only'
+    Check ((Get-FileHash -LiteralPath (Join-Path $localDir 'output file.bin')).Hash -eq $hash) 'HTTP pull in client cwd'
+    Post '{"command":"pull missing.bin incomplete.bin"}' 422
+    Post '{"command":"push empty.bin result.bin"}' 422
+    Post '{"command":"push empty.bin extra invalid"}' 422
+    Post '{"command":"pull \"unclosed"}' 422
+    Check (![IO.File]::Exists((Join-Path $localDir 'incomplete.bin'))) 'no partial output'
+    Check (![IO.Directory]::GetFiles($localDir, '*.part').Length) 'no abandoned client staging files'
     Check ((Post '{"command":"pwd"}') -eq '/some files') 'session after errors'
     "AgentSSH smoke tests passed (encryption=$algorithm)."
 } finally {
     Stop-Child $api
     Stop-Child $server
+    if ([IO.Directory]::Exists($localDir)) { [IO.Directory]::Delete($localDir, $true) }
     if ([IO.Directory]::Exists($temp)) { [IO.Directory]::Delete($temp, $true) }
 }

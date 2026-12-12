@@ -52,6 +52,7 @@ int client_handshake(Connection *c, const char *password, int encrypt);
 int server_handshake(Connection *c, const char *password, int encrypt);
 int send_reply(Connection *c, int ok, const char *output);
 /* 1: success, 0: command error, -1: connection/protocol failure. */
+int read_reply(Connection *c, char *output);
 int request(Connection *c, const char *command, char *output);
 
 /* Server command interpreter and platform filesystem adapter. */
@@ -68,6 +69,14 @@ int fs_directory(const char *path);
 int fs_list(const char *path, char *output);
 int fs_cat(const char *path, char *output);
 int execute(Session *session, const char *command, char *output);
+
+/* Binary transfers. A destination is staged until fs_finish(..., 1). */
+typedef struct TransferFile TransferFile;
+TransferFile *fs_open_transfer(const char *path, int writing);
+int fs_read_chunk(TransferFile *file, char *data, int capacity);
+int fs_write_chunk(TransferFile *file, const char *data, int length);
+int fs_finish(TransferFile *file, int commit);
+int server_transfer(Connection *client, const char *cwd, const char *command);
 
 /* Client only. */
 void display_reply(int ok, const char *output);

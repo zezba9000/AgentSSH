@@ -155,13 +155,12 @@ int send_reply(Connection *c, int ok, const char *output)
     return send_line(c, header) && transport_write(c, output, length);
 }
 
-int request(Connection *c, const char *command, char *output)
+int read_reply(Connection *c, char *output)
 {
     char header[32];
     unsigned int length;
     int ok;
-    if (!valid_line(command) || !send_line(c, command) ||
-        !read_line(c, header, sizeof(header))) return -1;
+    if (!read_line(c, header, sizeof(header))) return -1;
     ok = !strncmp(header, "OK ", 3);
     if (!ok && strncmp(header, "ERR ", 4)) return -1;
     if (!parse_number(header + (ok ? 3 : 4), OUTPUT_MAX, &length) ||

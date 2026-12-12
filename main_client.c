@@ -64,13 +64,20 @@ static int interactive(Connection *server)
 static int join_args(int argc, char **argv, char *command)
 {
     size_t used = 0;
+    int verb = !strcmp(argv[0], "exec") ? 1 : 0;
+    int transfer = verb < argc &&
+                   (!strcmp(argv[verb], "pull") || !strcmp(argv[verb], "push"));
     int i;
     for (i = 0; i < argc; ++i) {
         size_t length = strlen(argv[i]);
-        if (used + length + (i != 0) > COMMAND_MAX) return 0;
+        /* Preserve path boundaries after the calling shell removes quotes. */
+        int quote = transfer && i > verb && (!length || strchr(argv[i], ' '));
+        if (used + length + (i != 0) + 2 * quote > COMMAND_MAX) return 0;
         if (i) command[used++] = ' ';
+        if (quote) command[used++] = '"';
         memcpy(command + used, argv[i], length);
         used += length;
+        if (quote) command[used++] = '"';
     }
     command[used] = '\0';
     return valid_line(command);
@@ -80,6 +87,7 @@ static void usage(void)
 {
     puts("Usage: assh [--encrypt] [-p PORT] HOST [COMMAND [ARG ...]]\n"
          "       assh [--encrypt] [-p PORT] --http HTTP_PORT HOST\n"
+         "Files: pull REMOTE [LOCAL] or push LOCAL [REMOTE] (new files only).\n"
          "Default port " ASSH_PORT ". Omit COMMAND to enter the portable shell.\n"
          "Password required: enter it when prompted or set ASSH_PASSWORD.\n"
          "Use --encrypt on both peers for encrypted AgentSSH. Default: cleartext.");

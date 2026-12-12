@@ -31,8 +31,8 @@ the loopback CLI and HTTP tests in both modes.
 
 Start the server in one terminal and enter a nonempty password when prompted.
 Sessions start in the directory where you launch `asshd`. By default,
-authenticated clients can browse local drives and read supported text files
-that the server account can access. Use `--root` to limit this to one tree.
+authenticated clients can browse local drives, read files and create new files
+with the server account's permissions. Use `--root` to limit this to one tree.
 
 ```powershell
 .\dist\asshd.exe
@@ -138,7 +138,36 @@ is no expansion, redirection, or piping on the server.
 - `cd [PATH]` — change the session directory; no path resets it to `/`.
 - `ls [PATH]` — list the specified directory or the current one. Directories end in `/`.
 - `cat PATH` — return a UTF-8 text file up to 64 KiB, not binary data.
+- `pull REMOTE [LOCAL]` — download a file from the server to the client.
+- `push LOCAL [REMOTE]` — upload a file from the client to the server.
 - `exit` or `quit` — leave the interactive client locally. These are not HTTP commands.
+
+### Binary file transfers
+
+Both commands work at the `assh>` prompt, as one-shot CLI commands, and via
+`POST /command`. The source comes first. If you omit the destination, the
+receiver uses the source filename in its current directory. To rename a file
+as you copy it, give a complete destination filename. Double-quote paths with
+spaces. Backslashes in commands are literal.
+
+```text
+assh> push "local input.bin" input.bin
+Pushed 8192 bytes.
+assh> pull results/report.csv "local report.csv"
+Pulled 1472 bytes.
+```
+
+Local paths are relative to the directory where **`assh` was launched**.
+Remote paths are relative to the server session's `pwd`; `cd` changes only
+that side. The server's `--root` applies to both transfer directions.
+Absolute paths also work where allowed. The local path stays on the client.
+
+Files are streamed as bytes without text conversion or the 64 KiB `cat`
+limit. The parent directory must exist. Transfers create new files only;
+existing files are never overwritten. A receiver stages the data in a
+sibling `.assh-*.part` file and renames it only on success. On a detected
+transfer error or disconnect it discards the incomplete file. These commands
+copy individual files, not directories, metadata or permissions.
 
 ### Navigating Windows paths
 
@@ -167,6 +196,8 @@ With `asshd` running and no other client connected, start the bridge:
 
 The client listens only on `127.0.0.1:8080`. **Any local process can use the
 connected session** while the bridge runs. There is no separate HTTP password.
+This includes initiating transfers that read or create files on the client
+as the user running `assh`. Only enable the bridge on a trusted machine.
 For an encrypted AgentSSH server use `.\dist\assh.exe --encrypt --http 8080 127.0.0.1`.
 This protects only the connection to `asshd`; the loopback API is still HTTP.
 All requests share the same working directory and run sequentially. The client
@@ -182,14 +213,31 @@ Invoke-RestMethod "$api/command" -Method Post -ContentType 'application/json' `
 ```
 
 - `GET /status` sends `status` to the connected server.
-- `POST /command` accepts exactly one JSON field, `command`, containing any
-  server command listed above. Example: `{"command":"ls /"}`.
+- `POST /command` accepts exactly one JSON field, `command`, containing a
+  command listed above. Example: `{"command":"ls /"}`.
 
 Both endpoints return JSON. For example, the `echo` request returns:
 
 ```json
 {"ok":true,"output":"hello from an agent"}
 ```
+
+For transfers, HTTP carries only the command and the final status. The client
+reads or writes the local file itself. No file bytes, Base64, or multipart
+data pass through the HTTP API. For example, to retrieve a remote result:
+
+```powershell
+Invoke-RestMethod "$api/command" -Method Post -ContentType 'application/json' `
+    -Body '{"command":"pull results/report.csv \"local report.csv\""}'
+```
+
+```json
+{"ok":true,"output":"Pulled 1472 bytes."}
+```
+
+For an upload, use `{"command":"push input.bin jobs/input.bin"}`. The HTTP
+request waits for completion, so set the caller's timeout accordingly.
+`cat` remains a text-output command and returns its text in the JSON response.
 
 Responses use `200` for success, `400` for an invalid request, `422` for a
 server command error, or `502` if the AgentSSH connection fails. Errors set
@@ -214,6 +262,18 @@ API client, not browser JavaScript.
 3. The server sends `OK N` or `ERR N` followed by LF and exactly `N` bytes
    of UTF-8 output, up to 65,536 bytes. There is no extra delimiter after
    the payload. Repeat from step 2 or close the connection.
+
+### Transfer framing
+
+For `pull` and `push`, the client sends the verb followed by a space and
+the remote path only. The server first returns a normal error or an `OK`
+reply with payload `READY`. Only after `READY` does the sender stream chunks:
+each starts with a two-byte big-endian length followed by 1–4094 raw bytes.
+Length zero means EOF; `0xffff` aborts the transfer. After the terminator
+the server sends a normal status reply (`Pulled N bytes.`, `Pushed N bytes.`,
+or an error). The client checks the count before publishing a download.
+`transfer.c` uses the same transport as text commands, including ENC1 when
+enabled. File payloads never pass through the UTF-8 reply parser.
 
 ### ENC1 wire format
 

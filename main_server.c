@@ -19,6 +19,10 @@ static void serve(Connection *client, const char *password, int encrypt, const c
             if (!send_reply(client, 0, "Expected one UTF-8 command.")) break;
             continue;
         }
+        if (!strncmp(command, "pull ", 5) || !strncmp(command, "push ", 5)) {
+            if (!server_transfer(client, session.cwd, command)) break;
+            continue;
+        }
         ok = execute(&session, command, output);
         if (!send_reply(client, ok, output)) break;
     }
@@ -28,7 +32,7 @@ static void usage(void)
 {
     puts("Usage: asshd [--encrypt] [-p PORT] [--bind IPv4] [--root DIRECTORY]\n"
          "Defaults: 127.0.0.1:" ASSH_PORT ", start in the current directory.\n"
-         "Local drives are readable by default. Use --root to limit access to one tree.\n"
+         "Clients can read and create files. Use --root to limit access to one tree.\n"
          "Password required: enter it at startup or set ASSH_PASSWORD.\n"
          "Use --encrypt on both peers for encrypted AgentSSH. Default: cleartext.");
 }
@@ -73,7 +77,7 @@ int main(int argc, char **argv)
         net_cleanup();
         return 1;
     }
-    printf("asshd listening on %s:%s (%s, password required, read-only %s: %s)\n",
+    printf("asshd listening on %s:%s (%s, password required, read/create %s: %s)\n",
            address, port, encrypt ? ENC_NAME : "cleartext",
            root ? "root" : "local drives, starting directory", root ? root : start);
     fflush(stdout);

@@ -13,7 +13,10 @@ static const char help[] =
     "pwd              Show the session directory\n"
     "cd [PATH]        Change directory (.. for parent, / for root)\n"
     "ls [PATH]        List a directory\n"
-    "cat PATH         Read a UTF-8 text file";
+    "cat PATH         Read a UTF-8 text file\n"
+    "pull REMOTE [LOCAL]  Download to a new file on the client\n"
+    "push LOCAL [REMOTE]  Upload to a new file on the server\n"
+    "Quote paths with spaces for pull and push.";
 
 static int error_reply(char *output, const char *message)
 {
@@ -48,7 +51,7 @@ int execute(Session *session, const char *command, char *output)
     } else if (!strcmp(verb, "status") && !*arg) {
         strcpy(output, ASSH_VERSION " shell=portable encryption=");
         strcat(output, session->encrypted ? ENC_NAME : "none");
-        strcat(output, " files=read-only");
+        strcat(output, " files=read-create transfers=pull,push");
     } else if (!strcmp(verb, "shell") && !*arg) {
         strcpy(output, "AgentSSH portable shell. Type help for commands, exit to leave.");
     } else if (!strcmp(verb, "date") && !*arg) {

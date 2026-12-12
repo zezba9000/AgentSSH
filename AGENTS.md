@@ -47,7 +47,10 @@ The **client** (not the server) may expose an HTTP server that AI agents can use
 
 When the client receives a command event over HTTP, it must log the command to the console/terminal output exactly as if the user had typed it interactively. This keeps the local user informed of agent-driven activity.
 
-Details of the exact endpoints and JSON schema are TBD; the important requirements are:
+`GET /status` and `POST /command` share the authenticated session. For
+`pull` and `push`, HTTP carries only the command and the final status, never
+the file. The client handles its own local file and streams bytes over the
+AgentSSH connection. Keep these requirements:
 - RESTful + JSON
 - Commands arriving this way appear in the terminal log as user-typed input
 - This feature lives only on the client side
@@ -75,7 +78,8 @@ Client → Server examples (exact wire format TBD):
 - `exec <command>` — run a command and stream output
 - `shell` — interactive shell (if supported on platform)
 - `status` — query agent/server capabilities
-- Future: `upload`, `download`, `capability`, agent-specific verbs
+- `pull REMOTE [LOCAL]` and `push LOCAL [REMOTE]` — binary file transfers to new files, respecting the server's `--root`
+- Future: `capability`, agent-specific verbs
 
 The server must understand these even when the underlying OS is not POSIX.
 

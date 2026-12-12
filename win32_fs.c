@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
 
@@ -106,9 +107,11 @@ int fs_resolve(const char *cwd, const char *arg, char *path)
     return 1;
 }
 
+enum Lookup { EXISTING_FILE, EXISTING_DIR, NEW_FILE };
+
 /* Walk every component, rejecting junctions and other reparse points.
  * The exported tree must be trusted not to change during lookup. */
-static int lookup(const char *path, WCHAR *name, int want_directory)
+static int lookup(const char *path, WCHAR *name, enum Lookup kind)
 {
     WCHAR relative[PATH_CAP], *part;
     size_t used;
@@ -125,7 +128,7 @@ static int lookup(const char *path, WCHAR *name, int want_directory)
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path + 1, -1,
                              relative, PATH_CAP)) return 0;
     part = relative;
-    if (!*part) return want_directory;
+    if (!*part) return kind == EXISTING_DIR;
     while (*part) {
         WCHAR *end = wcschr(part, L'/');
         size_t n;
@@ -137,9 +140,11 @@ static int lookup(const char *path, WCHAR *name, int want_directory)
         wcscpy(name + used, part);
         used += n;
         attr = GetFileAttributesW(name);
+        if (!end && kind == NEW_FILE)
+            return attr == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
         if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_REPARSE_POINT))
             return 0;
-        if (!end) return !!(attr & FILE_ATTRIBUTE_DIRECTORY) == want_directory;
+        if (!end) return !!(attr & FILE_ATTRIBUTE_DIRECTORY) == (kind == EXISTING_DIR);
         if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) return 0;
         part = end + 1;
     }
@@ -149,7 +154,7 @@ static int lookup(const char *path, WCHAR *name, int want_directory)
 int fs_directory(const char *path)
 {
     WCHAR name[NATIVE_CAP];
-    return lookup(path, name, 1);
+    return lookup(path, name, EXISTING_DIR);
 }
 
 int fs_list(const char *path, char *output)
@@ -159,7 +164,7 @@ int fs_list(const char *path, char *output)
     HANDLE search;
     size_t used = 0;
     strcpy(output, "Directory unavailable.");
-    if (!lookup(path, name, 1)) return 0;
+    if (!lookup(path, name, EXISTING_DIR)) return 0;
     if (name[wcslen(name) - 1] != L'\\') wcscat(name, L"\\");
     wcscat(name, L"*");
     search = FindFirstFileW(name, &item);
@@ -203,7 +208,7 @@ int fs_cat(const char *path, char *output)
     DWORD count = 0;
     BOOL ok;
     strcpy(output, "File unavailable.");
-    if (!lookup(path, name, 0)) return 0;
+    if (!lookup(path, name, EXISTING_FILE)) return 0;
     file = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
                        FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (file == INVALID_HANDLE_VALUE) return 0;
@@ -216,4 +221,84 @@ int fs_cat(const char *path, char *output)
     }
     output[count] = '\0';
     return 1;
+}
+
+struct TransferFile {
+    HANDLE handle;
+    WCHAR target[NATIVE_CAP];
+    WCHAR staging[NATIVE_CAP + 32];
+};
+
+/* Stage next to the destination so publication is a same-volume rename.
+ * CREATE_NEW and a non-replacing rename protect both names from races. */
+static HANDLE create_staging(TransferFile *file)
+{
+    static const WCHAR hex[] = L"0123456789abcdef";
+    uint8_t id[8];
+    WCHAR *p;
+    size_t i;
+    if (!random_bytes(id, sizeof(id))) return INVALID_HANDLE_VALUE;
+    wcscpy(file->staging, file->target);
+    p = wcsrchr(file->staging, L'\\') + 1;
+    wcscpy(p, L".assh-");
+    p += 6;
+    for (i = 0; i < sizeof(id); ++i) {
+        *p++ = hex[id[i] >> 4];
+        *p++ = hex[id[i] & 15];
+    }
+    wcscpy(p, L".part");
+    return CreateFileW(file->staging, GENERIC_WRITE, 0, NULL, CREATE_NEW,
+                       FILE_ATTRIBUTE_NORMAL, NULL);
+}
+
+TransferFile *fs_open_transfer(const char *path, int writing)
+{
+    TransferFile *file = calloc(1, sizeof(*file));
+    if (!file) return NULL;
+    if (!lookup(path, file->target, writing ? NEW_FILE : EXISTING_FILE)) {
+        free(file);
+        return NULL;
+    }
+    if (writing) {
+        file->handle = create_staging(file);
+    } else {
+        file->handle = CreateFileW(file->target, GENERIC_READ, FILE_SHARE_READ, NULL,
+                                   OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    }
+    if (file->handle == INVALID_HANDLE_VALUE) {
+        free(file);
+        return NULL;
+    }
+    if (GetFileType(file->handle) != FILE_TYPE_DISK) {
+        fs_finish(file, 0);
+        return NULL;
+    }
+    return file;
+}
+
+int fs_read_chunk(TransferFile *file, char *data, int capacity)
+{
+    DWORD n;
+    if (!ReadFile(file->handle, data, (DWORD)capacity, &n, NULL)) return -1;
+    return (int)n;
+}
+
+int fs_write_chunk(TransferFile *file, const char *data, int length)
+{
+    DWORD n;
+    return WriteFile(file->handle, data, (DWORD)length, &n, NULL) && n == (DWORD)length;
+}
+
+int fs_finish(TransferFile *file, int commit)
+{
+    int writing = file->staging[0] != 0;
+    int ok = 1;
+    if (writing && commit && !FlushFileBuffers(file->handle)) ok = 0;
+    if (!CloseHandle(file->handle)) ok = 0;
+    if (writing) {
+        if (commit && ok && !MoveFileW(file->staging, file->target)) ok = 0;
+        if (!commit || !ok) DeleteFileW(file->staging);
+    }
+    free(file);
+    return ok;
 }
