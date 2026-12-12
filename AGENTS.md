@@ -27,18 +27,19 @@ The initial focus is a clean, modern-C (≤ C11) implementation that builds with
 
 The server requires a single nonempty shared password. Both programs use `ASSH_PASSWORD` or prompt without echo on a console. Authenticate once per connection before accepting commands. There is no passwordless mode, user database, or public-key authentication.
 
-After login, `ls`, `cd`, and `cat` work without special configuration. The server's working directory is `/` by default; `--root` optionally selects a different directory.
+After login, `ls`, `cd`, and `cat` work without special configuration. Sessions start in the server's working directory and can navigate local drives by default. Windows accepts both slash styles and returns canonical paths such as `C:/Users`. Only an explicit `--root` limits navigation to one tree with a virtual `/`.
 
 ## Encryption
 
-Encryption is optional and **not to be implemented yet**.
+Encryption is optional. `--encrypt` on both peers selects ENC1, which derives
+session keys from the existing password and fresh randomness. The default
+remains cleartext for compatibility. Never silently downgrade between modes.
 
-When added, encryption must be:
-- Entirely self-contained (baked into the shipping C source — no external crypto libraries).
-- Portable across the same old and new compilers the rest of the project targets.
-- Basic / minimal (sufficient for casual privacy on trusted networks, not equivalent to modern OpenSSH).
-
-Until then the protocol runs in the clear. Design the wire format so encryption can be added later as an optional layer without breaking the unencrypted path.
+Keep the ChaCha20, HMAC-SHA256 and PBKDF2 implementation in portable, in-tree
+C (`crypto.c` / `crypto.h`). Only the secure random byte source is platform
+specific. See README.md for the wire format and limitations. The local HTTP
+bridge remains loopback-only HTTP. Run `publish.bat test` to check crypto
+vectors and both transport modes.
 
 ## HTTP REST API (Client-side)
 
@@ -58,7 +59,7 @@ Details of the exact endpoints and JSON schema are TBD; the important requiremen
 - Support for every SSH channel type or subsystem.
 - POSIX emulation on Windows.
 - Support for compilers older than those that can handle C11 (planned for later).
-- Any encryption (deferred; must remain portable and self-contained when added).
+- External crypto libraries or a full SSH/TLS implementation.
 
 ## Architecture Notes
 
@@ -107,7 +108,7 @@ Example responsibilities for `publish.bat`:
 
 - Prefer clarity and portability over cleverness.
 - Document any Windows-specific assumptions.
-- Keep any future cryptographic code isolated, self-contained, and clearly marked as “basic / not full security”. Do not implement encryption yet.
+- Keep cryptographic code isolated, self-contained, and clearly marked as basic privacy for trusted networks, not full SSH security.
 - When adding platform code, isolate it behind small functions.
 - Do not introduce external dependencies unless absolutely necessary.
 - Write the `publish.bat` so it works on a stock Win11 developer machine with MSVC installed.

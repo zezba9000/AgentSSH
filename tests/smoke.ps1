@@ -1,5 +1,10 @@
 # Run after publish.bat. All network traffic stays on loopback.
+param([switch]$Encrypt)
+
 $ErrorActionPreference = 'Stop'
+$mode = if ($Encrypt) { '--encrypt' } else { '' }
+$otherMode = if ($Encrypt) { '' } else { '--encrypt' }
+$algorithm = if ($Encrypt) { 'chacha20-hmac-sha256' } else { 'none' }
 $dist = Join-Path (Split-Path $PSScriptRoot -Parent) 'dist'
 $temp = Join-Path ([IO.Path]::GetTempPath()) ("assh-" + [guid]::NewGuid())
 
@@ -45,8 +50,8 @@ function Read-Log($child) {
     $line.Result
 }
 
-function Client($command, $code = 0, $lines = '') {
-    $child = Start-Child 'assh.exe' "-p $port 127.0.0.1 $command"
+function Client($command, $code = 0, $lines = '', $clientMode = $mode) {
+    $child = Start-Child 'assh.exe' "$clientMode -p $port 127.0.0.1 $command"
     try {
         $output = $child.StandardOutput.ReadToEndAsync()
         $bytes = [Text.Encoding]::UTF8.GetBytes($lines)
@@ -77,32 +82,56 @@ try {
     $sub = [IO.Directory]::CreateDirectory((Join-Path $temp 'some files'))
     [IO.File]::WriteAllText((Join-Path $sub.FullName 'note.txt'), "one`r`ntwo")
     foreach ($script:password in @($null, '')) {
-        $server = Start-Child 'asshd.exe' "-p $port" $temp
+        $server = Start-Child 'asshd.exe' "$mode -p $port" $temp
         Check ($server.WaitForExit(5000)) 'server must not listen without a password'
         Check ($server.ExitCode -eq 2 -and $server.StandardError.ReadToEnd().Contains('ASSH_PASSWORD')) 'missing password error'
         Stop-Child $server
         $server = $null
     }
     $script:password = 'smoke-test'
-    $server = Start-Child 'asshd.exe' "-p $port" $temp
+    $server = Start-Child 'asshd.exe' "$mode -p $port" $temp
     Check ((Read-Log $server) -match 'password required') 'server defaults'
     $script:password = $null
     Client 'ls' 1
     $script:password = 'incorrect'
     Client 'ls' 1
     $script:password = 'smoke-test'
-    Check ((Client 'status') -match 'files=read-only') 'default file access'
+    Client 'status' 1 -clientMode $otherMode
+    Check ((Client 'status') -match "encryption=$algorithm files=read-only") 'transport and default file access'
     Check ((Client 'ls') -eq 'some files/') 'ls uses the server working directory'
-    Check ((Client 'cd some files') -eq '/some files') 'cd without --root'
+    $start = $temp.Replace('\', '/')
+    $parent = $sub.Parent.Parent.FullName.Replace('\', '/')
+    $drive = [IO.Path]::GetPathRoot($temp)
+    $otherDrive = [IO.Path]::GetPathRoot($dist)
+    Check ((Client 'pwd') -eq $start) 'pwd reports the real starting directory'
+    Check ((Client 'cd some files') -eq "$start/some files") 'cd without --root'
+    Check ((Client 'cd ../') -eq $parent) 'parent of the server launch directory'
+    $shell = Client 'shell' 0 "cd ../`r`ncd $drive`r`npwd`r`ncd $($sub.FullName)`r`ncat .\note.txt`r`nexit`r`n"
+    $drivePath = $drive.Replace('\', '/')
+    Check ($shell.Contains("assh> $parent`r`nassh> $drivePath`r`nassh> $drivePath")) 'parent and Windows drive root'
+    Check ($shell.Contains("assh> $start/some files`r`nassh> one`r`ntwo")) 'absolute path and backslash'
+    Check ((Client "ls $($sub.FullName)") -eq 'note.txt') 'absolute Windows listing'
     Check ((Client 'cat some files/note.txt') -ceq "one`r`ntwo") 'cat without --root'
     Check ((Client 'exec echo Hello world') -ceq 'Hello world') 'portable exec'
+    $long = 'a' * 4091
+    Check ((Client "echo $long") -ceq $long) 'maximum command across record boundary'
+    $httpPort = Free-Port
+    $url = "http://127.0.0.1:$httpPort"
+    $api = Start-Child 'assh.exe' "-p $port $mode --http $httpPort 127.0.0.1"
+    Check ((Read-Log $api).Contains($url)) 'navigation HTTP startup'
+    Check ((Post '{"command":"cd ../"}') -eq $parent) 'HTTP parent directory'
+    Check ((Post (@{command="cd $otherDrive"} | ConvertTo-Json)) -eq $otherDrive.Replace('\', '/')) 'HTTP drive root'
+    Check ((Post (@{command="cd $start"} | ConvertTo-Json)) -eq $start) 'HTTP return to starting drive'
+    Check ((Post '{"command":"cat some files\\note.txt"}') -ceq "one`r`ntwo") 'HTTP relative path'
+    Stop-Child $api
+    $api = $null
     Stop-Child $server
     $server = $null
 
     [IO.File]::WriteAllText((Join-Path $temp 'limit.txt'), ('x' * 65536))
     [IO.File]::WriteAllText((Join-Path $temp 'large.txt'), ('x' * 65537))
     $script:password = 'smoke-test'
-    $server = Start-Child 'asshd.exe' "-p $port --root `"$temp`""
+    $server = Start-Child 'asshd.exe' "$mode -p $port --root `"$temp`""
     Check ((Read-Log $server) -match 'password required') 'server password'
     $script:password = ''
     Client 'status' 1
@@ -111,15 +140,18 @@ try {
     Check ((Client 'cat limit.txt').Length -eq 65536) 'maximum reply'
     Client 'cat large.txt' 2
     Client 'cd ..' 2
+    Client 'cd ..\' 2
+    Client "cd $drive" 2
+    Client "cat $($sub.FullName)\note.txt" 2
     $shell = Client 'shell' 0 "cd some files`r`npwd`r`ncat note.txt`r`nexit`r`n"
     Check ($shell.Contains("assh> /some files`r`nassh> /some files`r`nassh> one`r`ntwo")) "shell session: $shell"
     Check ((Client 'pwd') -eq '/') 'new session resets directory'
 
     $httpPort = Free-Port
     $url = "http://127.0.0.1:$httpPort"
-    $api = Start-Child 'assh.exe' "-p $port --http $httpPort 127.0.0.1"
+    $api = Start-Child 'assh.exe' "-p $port $mode --http $httpPort 127.0.0.1"
     Check ((Read-Log $api).Contains($url)) 'HTTP startup'
-    Check ((Invoke-RestMethod "$url/status" -TimeoutSec 5).output -match 'files=read-only') 'GET status'
+    Check ((Invoke-RestMethod "$url/status" -TimeoutSec 5).output -match "encryption=$algorithm ") 'GET status'
     Check ((Read-Log $api) -ceq 'assh> status') 'HTTP command visible at prompt'
     Check ((Read-Log $api) -match 'files=read-only') 'HTTP output visible'
     Check ((Post '{"command":"cd some files"}') -eq '/some files') 'HTTP cd'
@@ -130,7 +162,7 @@ try {
     Post '{"command":"pwd","extra":true}' 400
     Post '{"command":"unknown"}' 422
     Check ((Post '{"command":"pwd"}') -eq '/some files') 'session after errors'
-    'AgentSSH smoke tests passed.'
+    "AgentSSH smoke tests passed (encryption=$algorithm)."
 } finally {
     Stop-Child $api
     Stop-Child $server

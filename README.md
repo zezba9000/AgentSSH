@@ -6,10 +6,10 @@ prompt, one-shot commands, and an optional client-side HTTP API for agents.
 The same command interpreter can run on a host without a POSIX shell.
 
 **This is not the SSH wire protocol.** `ASSH/1` works between AgentSSH peers,
-not with OpenSSH, PuTTY or `sshd`. It has no encryption, integrity protection,
-or server identity verification. Passwords, commands, and output travel in
-cleartext. Use only on loopback or an isolated, trusted network. Never reuse
-a real login password or expose the service to the Internet.
+not with OpenSSH, PuTTY or `sshd`. Use `--encrypt` on both programs for
+password-based encryption and integrity checking. **The default is cleartext**,
+including the password. Use AgentSSH only on loopback or isolated, trusted
+networks. Never reuse a login password or expose the service to the Internet.
 
 ## Build and test on Windows 11
 
@@ -17,21 +17,22 @@ Install Visual Studio or Build Tools with **Desktop development with C++**
 (MSVC with C11 support and the Windows SDK). From PowerShell at the repo root:
 
 ```powershell
-.\publish.bat
-.\tests\smoke.ps1
+.\publish.bat test
 ```
 
 The batch file uses the current developer environment or locates MSVC via
 `vswhere` and sets up the x64 tools. It places the release executables in
 `dist\` and intermediate files in `build\`. No third-party libraries are
-required. The smoke test starts temporary loopback processes and checks the
-CLI, authentication, file commands, command logging, and HTTP API.
+required. Omit `test` for a build only. The test build checks the crypto
+against reference vectors, rejects altered and replayed records, and runs
+the loopback CLI and HTTP tests in both modes.
 
 ## First session
 
 Start the server in one terminal and enter a nonempty password when prompted.
-By default, clients can list and read files under the directory where you
-launch `asshd`:
+Sessions start in the directory where you launch `asshd`. By default,
+authenticated clients can browse local drives and read supported text files
+that the server account can access. Use `--root` to limit this to one tree.
 
 ```powershell
 .\dist\asshd.exe
@@ -48,8 +49,9 @@ At `assh>` type `ls` to list the server's working directory. For example:
 
 ```text
 assh> pwd
-/
+E:/Dev/AgentSSH
 assh> ls tests
+crypto_test.c
 smoke.ps1
 assh> exit
 ```
@@ -63,16 +65,17 @@ or bridge. For non-ASCII interactive text, use a UTF-8 terminal (`chcp 65001`).
 ## Options
 
 ```text
-asshd [-p PORT] [--bind IPv4] [--root DIRECTORY]
-assh  [-p PORT] HOST [COMMAND [ARG ...]]
-assh  [-p PORT] --http HTTP_PORT HOST
+asshd [--encrypt] [-p PORT] [--bind IPv4] [--root DIRECTORY]
+assh  [--encrypt] [-p PORT] HOST [COMMAND [ARG ...]]
+assh  [--encrypt] [-p PORT] --http HTTP_PORT HOST
 ```
 
+- `--encrypt` requires the encrypted transport. Set it on both peers or neither.
 - `-p PORT` selects the AgentSSH TCP port on either side (default `2222`).
   `HOST` is an IPv4 address or hostname. The server binds to `127.0.0.1`
   unless an explicit local IPv4 address is supplied with `--bind`.
-- `--root DIRECTORY` optionally selects a different directory for `/`.
-  The default is `.` (the server's working directory, not the executable's location).
+- `--root DIRECTORY` restricts file commands to that directory and its
+  descendants. Use `--root .` for the previous launch-directory-only behavior.
 - `--http HTTP_PORT` runs the client as a local JSON bridge instead of a
   terminal prompt. The HTTP port is independent of the AgentSSH port.
 - `--help` prints usage. For a one-shot command, exit code `0` means success,
@@ -89,7 +92,34 @@ For unattended use, set `ASSH_PASSWORD` in the environment of each process.
 Both programs use that value instead of prompting. If the variable is unset,
 they prompt only on a console; redirected input is never consumed as a
 password. An empty password is rejected. A wrong password closes the
-connection before any command runs. **The password travels in cleartext.**
+connection before any command runs.
+
+### Optional encryption
+
+From `dist\`, start the server in one terminal:
+
+```powershell
+.\asshd.exe --encrypt
+```
+
+In another terminal, use the same password and check the connection:
+
+```powershell
+.\assh.exe --encrypt 127.0.0.1 status
+.\assh.exe --encrypt 127.0.0.1
+```
+
+`status` reports `encryption=chacha20-hmac-sha256` instead of `encryption=none`.
+There is no separate key file. With `--encrypt`, the password is never sent:
+both sides derive session keys locally. Commands, replies and authentication
+proofs are encrypted and authenticated. If modes differ, the handshake fails
+without falling back to cleartext.
+
+This is a basic, unaudited shared-password protocol, not a replacement for
+SSH or TLS. Use a long, random, dedicated password: recorded traffic allows
+offline password guessing. There is no forward secrecy or independent server
+identity. Record sizes and timing remain visible. Do not use the same
+password in cleartext mode.
 
 ## Portable commands
 
@@ -104,27 +134,28 @@ is no expansion, redirection, or piping on the server.
 - `exec COMMAND` — run one built-in, e.g. `exec echo hello`. The prefix is optional.
 - `echo [TEXT]` — return the rest of the line as text.
 - `date` — return the server's UTC time, e.g. `2026-12-11T21:00:00Z`.
-- `pwd` — show the session directory, initially `/`.
+- `pwd` — show the session directory using forward slashes.
 - `cd [PATH]` — change the session directory; no path resets it to `/`.
 - `ls [PATH]` — list the specified directory or the current one. Directories end in `/`.
 - `cat PATH` — return a UTF-8 text file up to 64 KiB, not binary data.
 - `exit` or `quit` — leave the interactive client locally. These are not HTTP commands.
 
-### File example
+### Navigating Windows paths
 
-If you started `.\dist\asshd.exe` from the repository root, try `ls`,
-`cd tests`, then `cat smoke.ps1`. To start directly in the tests directory,
-run `.\dist\asshd.exe --root .\tests` instead.
+`cd`, `ls`, and `cat` accept both `/` and `\` as separators. The rest of the
+line is the path, so type `cd some files` without quotes at the prompt.
+`cd ../` goes up one level, including above the launch directory. `cd C:\`
+or `cd C:/` switches to the root of C:. `/` means the current drive root.
+At a drive root, `cd ..` stays there.
 
-Paths use `/` on every platform. `/` means the exported directory, not the
-host drive. `.` and `..` work within that tree. The rest of the line is the
-path, so type `cd some files` without quotes at the prompt. Each new connection
-starts at `/`; separate one-shot commands do not share a directory.
+Each new connection starts fresh. Use the shell or the HTTP bridge to keep
+the working directory between commands. In JSON, prefer forward slashes
+(`{"command":"cd C:/"}`) or escape backslashes (`{"command":"cd C:\\"}`).
 
-The Windows adapter rejects drive-qualified paths, backslashes, alternate data
-streams and reparse points such as junctions. Share only a trusted, stable
-tree: the checks are not an OS sandbox and do not protect against local
-writers swapping files during lookup.
+With `--root`, `/` means the specified directory. Drive paths and attempts
+to move above `/` are rejected. In either mode, network shares, device paths,
+alternate data streams and reparse points such as junctions are unsupported.
+The path checks are not an OS sandbox; use a trusted, stable tree.
 
 ## Client HTTP API
 
@@ -136,6 +167,8 @@ With `asshd` running and no other client connected, start the bridge:
 
 The client listens only on `127.0.0.1:8080`. **Any local process can use the
 connected session** while the bridge runs. There is no separate HTTP password.
+For an encrypted AgentSSH server use `.\dist\assh.exe --encrypt --http 8080 127.0.0.1`.
+This protects only the connection to `asshd`; the loopback API is still HTTP.
 All requests share the same working directory and run sequentially. The client
 prints every forwarded command as `assh> COMMAND` followed by the result.
 
@@ -172,7 +205,7 @@ API client, not browser JavaScript.
 
 `ASSH/1` is a small, synchronous TCP protocol:
 
-1. The server sends `ASSH/1 PASSWORD`. The client sends one password line,
+1. In cleartext mode the server sends `ASSH/1 PASSWORD`. The client sends one password line,
    then receives `ASSH/1 READY` or `ASSH/1 DENIED`. Clients reject an
    unsolicited `READY` greeting from older passwordless servers.
 2. The client sends one UTF-8 command line. Lines end in LF (CRLF also
@@ -182,7 +215,37 @@ API client, not browser JavaScript.
    of UTF-8 output, up to 65,536 bytes. There is no extra delimiter after
    the payload. Repeat from step 2 or close the connection.
 
-`protocol.c` handles framing and validation. `commands.c` implements the
+### ENC1 wire format
+
+`--encrypt` replaces step 1 above and wraps the same command and reply bytes
+from steps 2 and 3 in authenticated records. All integer fields below are
+big-endian. Literal strings are ASCII without a terminating NUL.
+
+1. The server sends `ASSH/1 ENC1\n` followed by 16 random bytes. The client
+   sends 16 independent random bytes. Both values are fresh per connection.
+2. Derive 32 bytes using PBKDF2-HMAC-SHA256 with 100,000 iterations, the
+   UTF-8 password and salt `ASSH/1 ENC1` (no newline) followed by the server
+   and client random bytes, in that order. Use the result as the HMAC-SHA256
+   key for each of `client key`, `client mac`, `server key`, and `server mac`.
+   Each label identifies the sender and yields one 32-byte key.
+3. The client sends `ASSH/1 AUTH\n` and the server answers `ASSH/1 READY\n`,
+   both inside protected records. A failed check closes the connection.
+4. Each record is a 4-byte sequence number, a 2-byte payload length (1–4096),
+   that many ciphertext bytes, and a 32-byte HMAC-SHA256 over the header and
+   ciphertext. ChaCha20 uses counter 1 and a 12-byte nonce of eight zero
+   bytes followed by the sequence number. Each direction starts at sequence
+   zero, including the proof, and stops before `0xffffffff`. Verify the
+   expected sequence and tag before decrypting. Lines and replies may span
+   records.
+
+`crypto.c` and `crypto.h` contain all cipher, MAC and key derivation code.
+`transport.c` handles the nonce exchange and record framing. The only
+platform-specific crypto requirement is `random_bytes` in `win32_random.c`,
+which uses the Windows system random source via MSVC `rand_s`. Ports must
+provide secure random bytes or fail the handshake, never use `rand()` or a
+clock seed. There is no external crypto library.
+
+`protocol.c` handles command framing and validation. `commands.c` implements the
 portable command set. `win32_net.c` and `win32_fs.c` implement the socket and
 filesystem interfaces in `assh.h`. `http.c` is linked only into the client.
 The current build targets MSVC on Windows 11. The shared C code targets C11

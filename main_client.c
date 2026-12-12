@@ -78,11 +78,11 @@ static int join_args(int argc, char **argv, char *command)
 
 static void usage(void)
 {
-    puts("Usage: assh [-p PORT] HOST [COMMAND [ARG ...]]\n"
-         "       assh [-p PORT] --http HTTP_PORT HOST\n"
+    puts("Usage: assh [--encrypt] [-p PORT] HOST [COMMAND [ARG ...]]\n"
+         "       assh [--encrypt] [-p PORT] --http HTTP_PORT HOST\n"
          "Default port " ASSH_PORT ". Omit COMMAND to enter the portable shell.\n"
          "Password required: enter it when prompted or set ASSH_PASSWORD.\n"
-         "All traffic is cleartext.");
+         "Use --encrypt on both peers for encrypted AgentSSH. Default: cleartext.");
 }
 
 int main(int argc, char **argv)
@@ -91,11 +91,13 @@ int main(int argc, char **argv)
     const char *password;
     char command[COMMAND_MAX + 1] = "";
     Connection server;
-    int i = 1, result = 1;
+    int i = 1, result = 1, encrypt = 0;
     while (i < argc && argv[i][0] == '-') {
         if (!strcmp(argv[i], "--help")) {
             usage();
             return 0;
+        } else if (!strcmp(argv[i], "--encrypt")) {
+            encrypt = 1;
         } else if (!strcmp(argv[i], "-p") && i + 1 < argc) {
             port = argv[++i];
         } else if (!strcmp(argv[i], "--http") && i + 1 < argc) {
@@ -125,8 +127,9 @@ int main(int argc, char **argv)
         net_cleanup();
         return 1;
     }
-    if (!net_timeout(&server, 10000) || !client_handshake(&server, password)) {
-        fputs("AgentSSH handshake failed. Check the server and password.\n", stderr);
+    if (!net_timeout(&server, 10000) || !client_handshake(&server, password, encrypt)) {
+        fputs("AgentSSH handshake failed. Check the password and --encrypt on both peers.\n",
+              stderr);
     } else if (http_port) {
         result = http_serve(&server, http_port);
     } else if (!*command || !strcmp(command, "shell")) {

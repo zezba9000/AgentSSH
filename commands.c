@@ -11,7 +11,7 @@ static const char help[] =
     "echo [TEXT]      Return text\n"
     "date             Show UTC time\n"
     "pwd              Show the session directory\n"
-    "cd [PATH]        Change directory (default /)\n"
+    "cd [PATH]        Change directory (.. for parent, / for root)\n"
     "ls [PATH]        List a directory\n"
     "cat PATH         Read a UTF-8 text file";
 
@@ -19,36 +19,6 @@ static int error_reply(char *output, const char *message)
 {
     strcpy(output, message);
     return 0;
-}
-
-/* Paths on the wire always use '/', irrespective of the host filesystem.
- * Produce one canonical absolute path, never a parent of the export. */
-static int resolve(const char *cwd, const char *arg, char *path)
-{
-    size_t used;
-    strcpy(path, *arg == '/' ? "/" : cwd);
-    used = strlen(path);
-    while (*arg) {
-        const char *part;
-        size_t n;
-        while (*arg == '/') ++arg;
-        part = arg;
-        while (*arg && *arg != '/') ++arg;
-        n = (size_t)(arg - part);
-        if (!n || (n == 1 && *part == '.')) continue;
-        if (n == 2 && !memcmp(part, "..", 2)) {
-            if (used == 1) return 0;
-            while (used > 1 && path[used - 1] != '/') --used;
-            if (used > 1) --used;
-        } else {
-            if (used > 1 && used < PATH_CAP - 1) path[used++] = '/';
-            if (n >= PATH_CAP - used) return 0;
-            memcpy(path + used, part, n);
-            used += n;
-        }
-        path[used] = '\0';
-    }
-    return 1;
 }
 
 static const char *split_verb(const char *line, char *verb, size_t capacity)
@@ -76,7 +46,9 @@ int execute(Session *session, const char *command, char *output)
     } else if (!strcmp(verb, "help") && !*arg) {
         strcpy(output, help);
     } else if (!strcmp(verb, "status") && !*arg) {
-        strcpy(output, ASSH_VERSION " shell=portable encryption=none files=read-only");
+        strcpy(output, ASSH_VERSION " shell=portable encryption=");
+        strcat(output, session->encrypted ? ENC_NAME : "none");
+        strcat(output, " files=read-only");
     } else if (!strcmp(verb, "shell") && !*arg) {
         strcpy(output, "AgentSSH portable shell. Type help for commands, exit to leave.");
     } else if (!strcmp(verb, "date") && !*arg) {
@@ -89,7 +61,7 @@ int execute(Session *session, const char *command, char *output)
     } else if (!strcmp(verb, "cd") || !strcmp(verb, "ls") || !strcmp(verb, "cat")) {
         if (!*arg && !strcmp(verb, "cat")) return error_reply(output, "Usage: cat PATH");
         if (!*arg && !strcmp(verb, "cd")) arg = "/";
-        if (!resolve(session->cwd, arg, path)) return error_reply(output, "Invalid path.");
+        if (!fs_resolve(session->cwd, arg, path)) return error_reply(output, "Invalid path.");
         if (!strcmp(verb, "ls")) return fs_list(path, output);
         if (!strcmp(verb, "cat")) return fs_cat(path, output);
         if (!fs_directory(path)) return error_reply(output, "Directory unavailable.");

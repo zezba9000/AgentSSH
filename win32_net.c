@@ -21,6 +21,7 @@ static int attach(Connection *c, SOCKET s)
     if (s == INVALID_SOCKET) return 0;
     c->handle = s;
     c->start = c->end = 0;
+    c->encrypted = 0;
     setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof(on));
     return 1;
 }
@@ -100,4 +101,5 @@ int net_write(Connection *c, const char *data, size_t length)
 void net_close(Connection *c)
 {
     closesocket(c->handle);
+    crypto_wipe(c, sizeof(*c));
 }

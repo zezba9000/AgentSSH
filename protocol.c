@@ -63,7 +63,7 @@ int valid_line(const char *line)
 
 static int refill(Connection *c)
 {
-    int n = net_read(c, c->buffer, (int)sizeof(c->buffer));
+    int n = transport_read(c);
     if (n <= 0) return 0;
     c->start = 0;
     c->end = (size_t)n;
@@ -109,29 +109,39 @@ int send_line(Connection *c, const char *line)
     if (n > COMMAND_MAX) return 0;
     memcpy(frame, line, n);
     frame[n] = '\n';
-    return net_write(c, frame, n + 1);
+    return transport_write(c, frame, n + 1);
 }
 
-int client_handshake(Connection *c, const char *password)
+int client_handshake(Connection *c, const char *password, int encrypt)
 {
     char greeting[64];
-    return password && valid_line(password) &&
-           read_line(c, greeting, sizeof(greeting)) &&
-           !strcmp(greeting, ASSH_VERSION " PASSWORD") &&
-           send_line(c, password) &&
-           read_line(c, greeting, sizeof(greeting)) &&
+    if (!password || !valid_line(password)) return 0;
+    if (encrypt) {
+        if (!start_encryption(c, password, 0) ||
+            !send_line(c, ASSH_VERSION " AUTH")) return 0;
+    } else if (!read_line(c, greeting, sizeof(greeting)) ||
+               strcmp(greeting, ASSH_VERSION " PASSWORD") ||
+               !send_line(c, password)) return 0;
+    return read_line(c, greeting, sizeof(greeting)) &&
            !strcmp(greeting, ASSH_VERSION " READY");
 }
 
-int server_handshake(Connection *c, const char *password)
+int server_handshake(Connection *c, const char *password, int encrypt)
 {
     char supplied[COMMAND_MAX + 2];
-    if (!password || !valid_line(password) ||
-        !send_line(c, ASSH_VERSION " PASSWORD") ||
-        !read_line(c, supplied, sizeof(supplied))) return 0;
-    if (strcmp(supplied, password)) {
-        send_line(c, ASSH_VERSION " DENIED");
-        return 0;
+    if (!password || !valid_line(password)) return 0;
+    if (encrypt) {
+        /* A valid first protected record proves possession of the key. */
+        if (!start_encryption(c, password, 1) ||
+            !read_line(c, supplied, sizeof(supplied)) ||
+            strcmp(supplied, ASSH_VERSION " AUTH")) return 0;
+    } else {
+        if (!send_line(c, ASSH_VERSION " PASSWORD") ||
+            !read_line(c, supplied, sizeof(supplied))) return 0;
+        if (strcmp(supplied, password)) {
+            send_line(c, ASSH_VERSION " DENIED");
+            return 0;
+        }
     }
     return send_line(c, ASSH_VERSION " READY");
 }
@@ -142,7 +152,7 @@ int send_reply(Connection *c, int ok, const char *output)
     size_t length = strlen(output);
     if (length > OUTPUT_MAX) return 0;
     snprintf(header, sizeof(header), "%s %u", ok ? "OK" : "ERR", (unsigned int)length);
-    return send_line(c, header) && net_write(c, output, length);
+    return send_line(c, header) && transport_write(c, output, length);
 }
 
 int request(Connection *c, const char *command, char *output)

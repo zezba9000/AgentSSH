@@ -3,15 +3,16 @@
 #include <stdio.h>
 #include <string.h>
 
-static void serve(Connection *client, const char *password)
+static void serve(Connection *client, const char *password, int encrypt, const char *start)
 {
     Session session;
     char command[COMMAND_MAX + 2];
     static char output[OUTPUT_MAX + 1];
 
-    if (!net_timeout(client, 10000) || !server_handshake(client, password) ||
+    if (!net_timeout(client, 10000) || !server_handshake(client, password, encrypt) ||
         !net_timeout(client, 0)) return;
-    strcpy(session.cwd, "/");
+    session.encrypted = client->encrypted;
+    strcpy(session.cwd, start);
     while (read_line(client, command, sizeof(command))) {
         int ok;
         if (!valid_line(command)) {
@@ -25,22 +26,26 @@ static void serve(Connection *client, const char *password)
 
 static void usage(void)
 {
-    puts("Usage: asshd [-p PORT] [--bind IPv4] [--root DIRECTORY]\n"
-         "Defaults: 127.0.0.1:" ASSH_PORT ", root is the current directory.\n"
+    puts("Usage: asshd [--encrypt] [-p PORT] [--bind IPv4] [--root DIRECTORY]\n"
+         "Defaults: 127.0.0.1:" ASSH_PORT ", start in the current directory.\n"
+         "Local drives are readable by default. Use --root to limit access to one tree.\n"
          "Password required: enter it at startup or set ASSH_PASSWORD.\n"
-         "All traffic is cleartext.");
+         "Use --encrypt on both peers for encrypted AgentSSH. Default: cleartext.");
 }
 
 int main(int argc, char **argv)
 {
-    const char *address = "127.0.0.1", *port = ASSH_PORT, *root = ".";
+    const char *address = "127.0.0.1", *port = ASSH_PORT, *root = NULL;
     const char *password;
+    char start[PATH_CAP];
     Connection listener, client;
-    int i;
+    int i, encrypt = 0;
     for (i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--help")) {
             usage();
             return 0;
+        } else if (!strcmp(argv[i], "--encrypt")) {
+            encrypt = 1;
         } else if (!strcmp(argv[i], "--bind") && i + 1 < argc) {
             address = argv[++i];
         } else if (!strcmp(argv[i], "-p") && i + 1 < argc) {
@@ -56,8 +61,8 @@ int main(int argc, char **argv)
         fputs("Invalid port.\n", stderr);
         return 2;
     }
-    if (!fs_init(root)) {
-        fprintf(stderr, "Cannot use '%s' as the server directory.\n", root);
+    if (!fs_init(root, start)) {
+        fprintf(stderr, "Cannot use '%s' as the server directory.\n", root ? root : ".");
         return 2;
     }
     password = read_password("Set AgentSSH server password: ");
@@ -68,11 +73,12 @@ int main(int argc, char **argv)
         net_cleanup();
         return 1;
     }
-    printf("asshd listening on %s:%s (cleartext, password required, read-only root: %s)\n",
-           address, port, root);
+    printf("asshd listening on %s:%s (%s, password required, read-only %s: %s)\n",
+           address, port, encrypt ? ENC_NAME : "cleartext",
+           root ? "root" : "local drives, starting directory", root ? root : start);
     fflush(stdout);
     while (net_accept(&listener, &client)) {
-        serve(&client, password);
+        serve(&client, password, encrypt, start);
         net_close(&client);
     }
     fputs("Accept failed.\n", stderr);

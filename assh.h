@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "crypto.h"
 
 #define ASSH_PORT "2222"
 #define ASSH_VERSION "ASSH/1"
@@ -14,8 +15,10 @@
  * retain the start of the next frame after a newline. */
 typedef struct {
     uintptr_t handle;
-    char buffer[4096];
+    char buffer[ENC_MAX];
     size_t start, end;
+    int encrypted;
+    RecordKey tx, rx;
 } Connection;
 
 int net_init(void);
@@ -27,6 +30,12 @@ int net_timeout(Connection *c, unsigned int milliseconds);
 int net_read(Connection *c, char *data, int capacity);
 int net_write(Connection *c, const char *data, size_t length);
 void net_close(Connection *c);
+int random_bytes(uint8_t *data, size_t length);
+
+/* AgentSSH transport only. HTTP continues to use ordinary loopback TCP. */
+int start_encryption(Connection *c, const char *password, int server);
+int transport_read(Connection *c);
+int transport_write(Connection *c, const char *data, size_t length);
 
 /* Read ASSH_PASSWORD or prompt on a terminal, never from piped commands. */
 const char *read_password(const char *prompt);
@@ -39,8 +48,8 @@ int parse_number(const char *s, unsigned int max, unsigned int *number);
 int valid_port(const char *s);
 int valid_text(const char *data, size_t length, int multiline);
 int valid_line(const char *line);
-int client_handshake(Connection *c, const char *password);
-int server_handshake(Connection *c, const char *password);
+int client_handshake(Connection *c, const char *password, int encrypt);
+int server_handshake(Connection *c, const char *password, int encrypt);
 int send_reply(Connection *c, int ok, const char *output);
 /* 1: success, 0: command error, -1: connection/protocol failure. */
 int request(Connection *c, const char *command, char *output);
@@ -48,9 +57,13 @@ int request(Connection *c, const char *command, char *output);
 /* Server command interpreter and platform filesystem adapter. */
 typedef struct {
     char cwd[PATH_CAP];
+    int encrypted;
 } Session;
 
-int fs_init(const char *root);
+/* No explicit root: start at the host working directory. Adapters resolve
+ * paths relative to each session, never by changing the process directory. */
+int fs_init(const char *root, char *start);
+int fs_resolve(const char *cwd, const char *arg, char *path);
 int fs_directory(const char *path);
 int fs_list(const char *path, char *output);
 int fs_cat(const char *path, char *output);
