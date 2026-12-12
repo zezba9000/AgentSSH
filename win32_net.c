@@ -1,0 +1,103 @@
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
+#include "assh.h"
+
+int net_init(void)
+{
+    WSADATA data;
+    return WSAStartup(MAKEWORD(2, 2), &data) == 0;
+}
+
+void net_cleanup(void)
+{
+    WSACleanup();
+}
+
+static int attach(Connection *c, SOCKET s)
+{
+    BOOL on = TRUE;
+    if (s == INVALID_SOCKET) return 0;
+    c->handle = s;
+    c->start = c->end = 0;
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof(on));
+    return 1;
+}
+
+int net_connect(Connection *c, const char *host, const char *port)
+{
+    struct addrinfo hints = {0}, *addresses, *p;
+    unsigned int number;
+    int connected = 0;
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    if (!parse_number(port, 65535, &number) ||
+        getaddrinfo(host, NULL, &hints, &addresses)) return 0;
+    for (p = addresses; p; p = p->ai_next) {
+        SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (s == INVALID_SOCKET) break;
+        ((struct sockaddr_in *)p->ai_addr)->sin_port = htons((u_short)number);
+        if (connect(s, p->ai_addr, (int)p->ai_addrlen) == 0) {
+            connected = attach(c, s);
+            break;
+        }
+        closesocket(s);
+    }
+    freeaddrinfo(addresses);
+    return connected;
+}
+
+int net_listen(Connection *c, const char *address, const char *port)
+{
+    struct sockaddr_in addr = {0};
+    unsigned int number;
+    SOCKET s;
+    BOOL on = TRUE;
+    if (!parse_number(port, 65535, &number) ||
+        InetPtonA(AF_INET, address, &addr.sin_addr) != 1) return 0;
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((u_short)number);
+    s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) return 0;
+    if (setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&on, sizeof(on)) ||
+        bind(s, (struct sockaddr *)&addr, sizeof(addr)) || listen(s, SOMAXCONN)) {
+        closesocket(s);
+        return 0;
+    }
+    c->handle = s;
+    return 1;
+}
+
+int net_accept(Connection *listener, Connection *c)
+{
+    return attach(c, accept(listener->handle, NULL, NULL));
+}
+
+int net_timeout(Connection *c, unsigned int milliseconds)
+{
+    DWORD ms = milliseconds;
+    return !setsockopt(c->handle, SOL_SOCKET, SO_RCVTIMEO, (const char *)&ms, sizeof(ms)) &&
+           !setsockopt(c->handle, SOL_SOCKET, SO_SNDTIMEO, (const char *)&ms, sizeof(ms));
+}
+
+int net_read(Connection *c, char *data, int capacity)
+{
+    return recv(c->handle, data, capacity, 0);
+}
+
+int net_write(Connection *c, const char *data, size_t length)
+{
+    while (length) {
+        int n = send(c->handle, data, (int)length, 0);
+        if (n <= 0) return 0;
+        data += n;
+        length -= n;
+    }
+    return 1;
+}
+
+void net_close(Connection *c)
+{
+    closesocket(c->handle);
+}

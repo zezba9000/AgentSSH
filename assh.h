@@ -1,0 +1,63 @@
+#ifndef ASSH_H
+#define ASSH_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#define ASSH_PORT "2222"
+#define ASSH_VERSION "ASSH/1"
+#define COMMAND_MAX 4096
+#define OUTPUT_MAX 65536
+#define PATH_CAP 1024
+
+/* The platform owns the socket handle. A reader can span TCP packets or
+ * retain the start of the next frame after a newline. */
+typedef struct {
+    uintptr_t handle;
+    char buffer[4096];
+    size_t start, end;
+} Connection;
+
+int net_init(void);
+void net_cleanup(void);
+int net_connect(Connection *c, const char *host, const char *port);
+int net_listen(Connection *c, const char *address, const char *port);
+int net_accept(Connection *listener, Connection *c);
+int net_timeout(Connection *c, unsigned int milliseconds);
+int net_read(Connection *c, char *data, int capacity);
+int net_write(Connection *c, const char *data, size_t length);
+void net_close(Connection *c);
+
+/* Read ASSH_PASSWORD or prompt on a terminal, never from piped commands. */
+const char *read_password(const char *prompt);
+
+/* Shared framing and text validation. */
+int read_line(Connection *c, char *line, size_t capacity);
+int read_bytes(Connection *c, char *data, size_t length);
+int send_line(Connection *c, const char *line);
+int parse_number(const char *s, unsigned int max, unsigned int *number);
+int valid_port(const char *s);
+int valid_text(const char *data, size_t length, int multiline);
+int valid_line(const char *line);
+int client_handshake(Connection *c, const char *password);
+int server_handshake(Connection *c, const char *password);
+int send_reply(Connection *c, int ok, const char *output);
+/* 1: success, 0: command error, -1: connection/protocol failure. */
+int request(Connection *c, const char *command, char *output);
+
+/* Server command interpreter and platform filesystem adapter. */
+typedef struct {
+    char cwd[PATH_CAP];
+} Session;
+
+int fs_init(const char *root);
+int fs_directory(const char *path);
+int fs_list(const char *path, char *output);
+int fs_cat(const char *path, char *output);
+int execute(Session *session, const char *command, char *output);
+
+/* Client only. */
+void display_reply(int ok, const char *output);
+int http_serve(Connection *server, const char *port);
+
+#endif
