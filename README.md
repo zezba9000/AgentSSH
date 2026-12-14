@@ -11,21 +11,38 @@ password-based encryption and integrity checking. **The default is cleartext**,
 including the password. Use AgentSSH only on loopback or isolated, trusted
 networks. Never reuse a login password or expose the service to the Internet.
 
-## Build and test on Windows 11
+## Build and test
+
+Both scripts publish the client and server in `dist/`. Omit `test` for a
+build only. With `test`, they check crypto reference vectors, reject altered
+and replayed records, and run loopback CLI and HTTP tests with and without
+encryption. No third-party libraries are required.
+
+### Linux x64
+
+Use Bash and a native x86-64 C11 toolchain (GCC or Clang) with Linux libc
+headers supporting `getrandom` and `renameat2` (e.g. glibc 2.28 or newer).
+The smoke tests also need Python 3.
+
+```sh
+./publish_linux_x64.sh test
+```
+
+The script uses `cc` by default. Set `CC=clang` or `CC=gcc` to choose a
+compiler. Run `./dist/asshd` in one terminal and `./dist/assh 127.0.0.1`
+in another. Use these paths in place of the Windows executables below.
+
+### Windows 11 x64
 
 Install Visual Studio or Build Tools with **Desktop development with C++**
 (MSVC with C11 support and the Windows SDK). From PowerShell at the repo root:
 
 ```powershell
-.\publish.bat test
+.\publish_windows_x64.bat test
 ```
 
-The batch file uses the current developer environment or locates MSVC via
-`vswhere` and sets up the x64 tools. It places the release executables in
-`dist\` and intermediate files in `build\`. No third-party libraries are
-required. Omit `test` for a build only. The test build checks the crypto
-against reference vectors, rejects altered and replayed records, and runs
-the loopback CLI and HTTP tests in both modes.
+The batch file uses the current developer environment (use an x64 prompt)
+or locates MSVC via `vswhere` and sets up the x64 tools.
 
 ## First session
 
@@ -53,6 +70,7 @@ E:/Dev/AgentSSH
 assh> ls tests
 crypto_test.c
 smoke.ps1
+smoke.py
 assh> exit
 ```
 
@@ -60,7 +78,7 @@ To run one command and disconnect, use `.\dist\assh.exe 127.0.0.1 ls`.
 
 The server handles **one active session at a time**. Exit the prompt before
 starting another client or the HTTP bridge. Use Ctrl+C to stop the server
-or bridge. For non-ASCII interactive text, use a UTF-8 terminal (`chcp 65001`).
+or bridge. For non-ASCII interactive text, use a UTF-8 terminal (`chcp 65001` on Windows).
 
 ## Options
 
@@ -168,6 +186,14 @@ existing files are never overwritten. A receiver stages the data in a
 sibling `.assh-*.part` file and renames it only on success. On a detected
 transfer error or disconnect it discards the incomplete file. These commands
 copy individual files, not directories, metadata or permissions.
+
+### Navigating Linux paths
+
+Use `/` to separate path components. Sessions start in the server's working
+directory. With `--root`, the selected directory becomes `/` and attempts to
+move above it are rejected. File commands work with directories and regular
+files only, and do not follow symbolic links. Use a trusted, stable tree.
+Transfers require a filesystem supporting `RENAME_NOREPLACE`.
 
 ### Navigating Windows paths
 
@@ -300,13 +326,12 @@ big-endian. Literal strings are ASCII without a terminating NUL.
 
 `crypto.c` and `crypto.h` contain all cipher, MAC and key derivation code.
 `transport.c` handles the nonce exchange and record framing. The only
-platform-specific crypto requirement is `random_bytes` in `win32_random.c`,
-which uses the Windows system random source via MSVC `rand_s`. Ports must
+platform-specific crypto requirement is `random_bytes`, implemented with
+MSVC `rand_s` on Windows and `getrandom` on Linux. Ports must
 provide secure random bytes or fail the handshake, never use `rand()` or a
 clock seed. There is no external crypto library.
 
 `protocol.c` handles command framing and validation. `commands.c` implements the
-portable command set. `win32_net.c` and `win32_fs.c` implement the socket and
-filesystem interfaces in `assh.h`. `http.c` is linked only into the client.
-The current build targets MSVC on Windows 11. The shared C code targets C11
-or earlier; GCC, Clang, classic systems and older compilers are future ports.
+portable command set. `win32_*.c` and `linux_*.c` implement the platform
+interfaces in `assh.h`. `http.c` is linked only into the client.
+The shared C code targets C11 or earlier.

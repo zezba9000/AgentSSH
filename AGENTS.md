@@ -8,19 +8,19 @@
 - Environments where a minimal, less-secure SSH-compatible protocol is acceptable (e.g., internal agent tooling, controlled networks, legacy hardware).
 - AI agent use-cases that may later benefit from non-standard extensions (to be defined).
 
-The initial focus is a clean, modern-C (≤ C11) implementation that builds with **MSVC**, **Clang**, and **GCC**. Windows (Win11) is the current primary platform; only the Windows-specific code needed for MSVC is required at this stage. Other compilers and platforms will be added later.
+The shared C code targets C11 or earlier. Supported builds are Windows 11 x64 with **MSVC** and Linux x64 with **Clang** or **GCC**.
 
 ### Naming
 
 - Client binary: `assh` (Unix) / `assh.exe` (Windows)
-- Server binary: `asshd` / `asshd.exe` (to be introduced)
+- Server binary: `asshd` / `asshd.exe`
 
 ## Goals
 
 1. **Portability first** — code must compile on old and new toolchains. Prefer C11 or earlier. Avoid VLA, complex designated initializers, and other features that break on older MSVC / GCC.
 2. **Minimal protocol subset** — implement only what is required for basic interactive and command execution. Full RFC 4251–4254 compliance is *not* a goal.
 3. **Platform-agnostic command interface** — the client can send high-level “commands” that the server interprets. These commands must work even on non-POSIX systems (Windows, classic Mac, etc.).
-4. **Windows-first for now** — use Win32 APIs where needed. No POSIX shims required yet. MSVC is the primary Windows compiler; Clang/GCC on Windows can be supported later if easy.
+4. **Native adapters** — keep Win32 and Linux APIs behind the platform interfaces in `assh.h`.
 5. **AI-agent friendly** — leave clear extension points for future non-standard agent-oriented commands. The client additionally exposes an HTTP REST JSON API so agents can drive it remotely (commands appear in the terminal as if typed by the user).
 
 ## Authentication
@@ -38,8 +38,8 @@ remains cleartext for compatibility. Never silently downgrade between modes.
 Keep the ChaCha20, HMAC-SHA256 and PBKDF2 implementation in portable, in-tree
 C (`crypto.c` / `crypto.h`). Only the secure random byte source is platform
 specific. See README.md for the wire format and limitations. The local HTTP
-bridge remains loopback-only HTTP. Run `publish.bat test` to check crypto
-vectors and both transport modes.
+bridge remains loopback-only HTTP. Run the platform publish script with
+`test` to check crypto vectors and both transport modes.
 
 ## HTTP REST API (Client-side)
 
@@ -66,8 +66,8 @@ AgentSSH connection. Keep these requirements:
 
 ## Architecture Notes
 
-- `main.c` is the current entry point (blank). Split into client and server later.
-- Protocol code should be separated from platform code (`win32_*.c` / `posix_*.c` style).
+- Entry points are `main_client.c` and `main_server.c`.
+- Keep protocol code separate from platform code (`win32_*.c` / `linux_*.c`).
 - Command execution should go through an abstract interface so the same high-level commands work on Windows and (future) non-POSIX targets.
 - Prefer simple, explicit state machines over heavy frameworks.
 
@@ -85,28 +85,10 @@ The server must understand these even when the underlying OS is not POSIX.
 
 ## Build & Tooling
 
-### Current targets
-
-- MSVC (Windows, primary)
-- Clang
-- GCC
-
-Language: C11 or earlier.
-
-### publish.bat
-
-A `publish.bat` should exist at the repo root that:
-
-1. Configures / builds the client (`assh.exe`) for the current Windows environment using MSVC (or the available compiler).
-2. Optionally produces a release package.
-3. Is simple and self-contained so it can be run from a developer command prompt.
-
-Example responsibilities for `publish.bat`:
-
-- Set up the MSVC environment if needed (`vcvars64.bat` or equivalent).
-- Compile `main.c` (and any other sources) into `assh.exe`.
-- Copy the resulting binary to a `dist/` or `publish/` folder.
-- Report success/failure clearly.
+- Windows x64: `publish_windows_x64.bat test` (MSVC and Windows SDK, PowerShell smoke tests).
+- Linux x64: `./publish_linux_x64.sh test` (Bash, `CC` defaults to `cc`, Python 3 smoke tests).
+- Both scripts build the client and server in `dist/`. Omit `test` to build only.
+- Keep the required password handshake and default file commands covered by both smoke suites.
 
 ## Coding Guidelines for Agents
 
@@ -115,15 +97,8 @@ Example responsibilities for `publish.bat`:
 - Keep cryptographic code isolated, self-contained, and clearly marked as basic privacy for trusted networks, not full SSH security.
 - When adding platform code, isolate it behind small functions.
 - Do not introduce external dependencies unless absolutely necessary.
-- Write the `publish.bat` so it works on a stock Win11 developer machine with MSVC installed.
+- Keep `publish_windows_x64.bat` usable on a stock Win11 developer machine with MSVC installed.
 - Leave extension points for future agent-specific protocol features.
-
-## Immediate Next Steps
-
-1. Flesh out `main.c` into a minimal client skeleton that can be built to `assh.exe`.
-2. Create `publish.bat`.
-3. Define the initial platform-agnostic command protocol (even if only stubbed).
-4. Keep the required password handshake and default file commands covered by the smoke tests.
 
 ---
 

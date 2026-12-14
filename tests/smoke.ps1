@@ -1,4 +1,4 @@
-# Run after publish.bat. All network traffic stays on loopback.
+# Run after publish_windows_x64.bat. All network traffic stays on loopback.
 param([switch]$Encrypt)
 
 $ErrorActionPreference = 'Stop'
