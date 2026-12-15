@@ -14,7 +14,7 @@ import termios
 import unittest
 
 
-DIST = Path(__file__).resolve().parents[1] / "dist"
+DIST = Path(os.environ.get("ASSH_TEST_DIST", Path(__file__).resolve().parents[1] / "dist"))
 HOST = "127.0.0.1"
 ENV = dict(os.environ, ASSH_PASSWORD="smoke-test")
 

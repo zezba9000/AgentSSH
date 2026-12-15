@@ -13,24 +13,40 @@ networks. Never reuse a login password or expose the service to the Internet.
 
 ## Build and test
 
-Both scripts publish the client and server in `dist/`. Omit `test` for a
+The publish scripts build the client and server under `dist/`. Omit `test` for a
 build only. With `test`, they check crypto reference vectors, reject altered
 and replayed records, and run loopback CLI and HTTP tests with and without
 encryption. No third-party libraries are required.
 
-### Linux x64
+### Linux
 
-Use Bash and a native x86-64 C11 toolchain (GCC or Clang) with Linux libc
+Use Bash and a C11 toolchain (GCC or Clang) with target Linux libc
 headers supporting `getrandom` and `renameat2` (e.g. glibc 2.28 or newer).
-The smoke tests also need Python 3.
+The smoke tests also need Python 3. Choose one script for the target CPU:
 
 ```sh
-./publish_linux_x64.sh test
+./publish_linux_x64.sh     # x86-64
+./publish_linux_arm.sh     # 32-bit ARM
+./publish_linux_arm64.sh   # AArch64
+./publish_linux_riscv.sh   # 64-bit RISC-V
 ```
 
-The script uses `cc` by default. Set `CC=clang` or `CC=gcc` to choose a
-compiler. Run `./dist/asshd` in one terminal and `./dist/assh 127.0.0.1`
-in another. Use these paths in place of the Windows executables below.
+Native builds use `cc` and publish `dist/assh` and `dist/asshd`. Run
+`./dist/asshd` in one terminal and `./dist/assh 127.0.0.1` in another.
+Use these paths in place of the Windows executables below.
+
+On a different Linux CPU, the scripts default to `x86_64-linux-gnu-gcc`,
+`arm-linux-gnueabihf-gcc`, `aarch64-linux-gnu-gcc`, or `riscv64-linux-gnu-gcc`,
+respectively. Install the cross compiler and matching libc development files,
+or set `CC` to another compiler targeting the same architecture. Cross builds
+go to `dist/linux-x64/`, `dist/linux-arm/`, `dist/linux-arm64/`, or
+`dist/linux-riscv64/` so they don't replace the native binaries.
+
+Append `test` to run the suite, e.g. `./publish_linux_arm64.sh test` on
+ARM64. Cross tests require a host that can execute the target binaries.
+For example, with RISC-V QEMU registered through `binfmt_misc` and a static
+target libc, use `LDFLAGS=-static ./publish_linux_riscv.sh test` to avoid
+needing a target dynamic loader on the host.
 
 ### Windows 11 x64
 

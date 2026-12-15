@@ -8,7 +8,7 @@
 - Environments where a minimal, less-secure SSH-compatible protocol is acceptable (e.g., internal agent tooling, controlled networks, legacy hardware).
 - AI agent use-cases that may later benefit from non-standard extensions (to be defined).
 
-The shared C code targets C11 or earlier. Supported builds are Windows 11 x64 with **MSVC** and Linux x64 with **Clang** or **GCC**.
+The shared C code targets C11 or earlier. Supported builds are Windows 11 x64 with **MSVC** and Linux x64, ARM, ARM64 and RISC-V 64 with **Clang** or **GCC**.
 
 ### Naming
 
@@ -86,8 +86,8 @@ The server must understand these even when the underlying OS is not POSIX.
 ## Build & Tooling
 
 - Windows x64: `publish_windows_x64.bat test` (MSVC and Windows SDK, PowerShell smoke tests).
-- Linux x64: `./publish_linux_x64.sh test` (Bash, `CC` defaults to `cc`, Python 3 smoke tests).
-- Both scripts build the client and server in `dist/`. Omit `test` to build only.
+- Linux: `./publish_linux_<target>.sh test` for `x64`, `arm`, `arm64` or `riscv` (RV64). Keep the shared build in `scripts/publish_linux.sh`. Tests require Python 3 and a host able to run the target binaries.
+- Native builds publish the client and server in `dist/`. Linux cross builds use `dist/linux-<architecture>/` and a matching cross compiler. Omit `test` to build only.
 - Keep the required password handshake and default file commands covered by both smoke suites.
 
 ## Coding Guidelines for Agents
