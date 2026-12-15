@@ -142,6 +142,33 @@ function Test-InterruptedUpload {
     Check (![IO.File]::Exists((Join-Path $temp 'interrupted.bin'))) 'no incomplete upload'
 }
 
+function Test-WriteDuringPull {
+    # More than the sockets buffer, so the server stops part way with the file open.
+    $path = Join-Path $temp 'growing.log'
+    $file = [IO.File]::Create($path)
+    $file.SetLength(64MB)
+    $file.Dispose()
+    $tcp = [Net.Sockets.TcpClient]::new('127.0.0.1', $port)
+    try {
+        $tcp.ReceiveTimeout = 5000
+        $stream = $tcp.GetStream()
+        $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::ASCII)
+        $writer = [IO.StreamWriter]::new($stream, [Text.Encoding]::ASCII)
+        $writer.AutoFlush = $true
+        Check ($reader.ReadLine() -eq 'ASSH/1 PASSWORD') 'test client greeting'
+        $writer.WriteLine($script:password)
+        Check ($reader.ReadLine() -eq 'ASSH/1 READY') 'test client login'
+        $writer.WriteLine('pull growing.log')
+        Check ($reader.ReadLine() -eq 'OK 5') 'test download accepted'
+        # The pull must not stop a logger from appending or rotating the file.
+        $log = [IO.FileStream]::new($path, 'Append', 'Write', 'ReadWrite')
+        $log.WriteByte(10)
+        $log.Dispose()
+        [IO.File]::Move($path, (Join-Path $temp 'rotated.log'))
+    } finally { $tcp.Dispose() }
+    Check ((Client 'pwd') -eq '\') 'server ready after an abandoned download'
+}
+
 $server = $api = $slow = $events = $null
 try {
     $port = Free-Port
@@ -292,7 +319,7 @@ try {
     Check ((Get-FileHash -LiteralPath (Join-Path $localDir 'uploaded file.bin')).Hash -eq $hash) 'local bytes'
     [IO.File]::WriteAllBytes((Join-Path $localDir 'empty.bin'), [byte[]]::new(0))
     $shell = Client 'shell' 0 "push empty.bin`r`npull empty.bin copy.bin`r`npwd`r`nexit`r`n"
-    Check ($shell.Contains("Pushed 0 bytes.`r`nassh> Pulled 0 bytes.`r`nassh> /")) 'empty shell transfer'
+    Check ($shell.Contains("Pushed 0 bytes.`r`nassh> Pulled 0 bytes.`r`nassh> \")) 'empty shell transfer'
     Check ((Get-Item -LiteralPath (Join-Path $localDir 'copy.bin')).Length -eq 0) 'empty file created'
     Client 'push empty.bin ../outside.bin' 2
     Client 'pull ../outside.bin copy2.bin' 2
@@ -302,6 +329,14 @@ try {
     Client 'pull empty.bin "input file.bin"' 2
     Check ((Get-FileHash -LiteralPath $source).Hash -eq $hash) 'refuse local overwrite'
     Check ((Get-Item -LiteralPath (Join-Path $temp 'empty.bin')).Length -eq 0) 'refuse remote overwrite'
+    # A file that another program is writing, such as a log, can still be read.
+    $log = [IO.FileStream]::new((Join-Path $temp 'live.log'), 'Create', 'Write', 'ReadWrite')
+    try {
+        $log.Write([Text.Encoding]::ASCII.GetBytes("first line`n"), 0, 11)
+        $log.Flush()
+        Check ((Client 'cat live.log') -ceq 'first line') 'cat a file open for writing'
+        Check ((Client 'pull live.log') -eq 'Pulled 11 bytes.') 'pull a file open for writing'
+    } finally { $log.Dispose() }
     # -f replaces an existing file on the receiving side, never a directory.
     Check ((Client 'push -f "input file.bin" empty.bin') -eq 'Pushed 196613 bytes.') 'push -f'
     Check ((Get-FileHash -LiteralPath (Join-Path $temp 'empty.bin')).Hash -eq $hash) 'replaced remote file'
@@ -328,7 +363,10 @@ try {
     Client 'pull -r "some files/note.txt" nothing' 2
     Check (![IO.Directory]::Exists((Join-Path $localDir 'nothing'))) 'pull -r needs a remote directory'
     Client 'push -r tree ../outside' 2
-    if (!$Encrypt) { Test-InterruptedUpload }
+    if (!$Encrypt) {
+        Test-InterruptedUpload
+        Test-WriteDuringPull
+    }
 
     $httpPort = Free-Port
     $url = "http://127.0.0.1:$httpPort"

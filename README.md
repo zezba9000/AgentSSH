@@ -301,6 +301,11 @@ sibling `.assh-*.part` file and renames it only on success. On a detected
 transfer error or disconnect it discards the incomplete file, and with `-f`
 the previous file stays as it was. Timestamps and ownership are not copied.
 
+Reading a file does not lock it. `pull`, `cat` and the local side of `push`
+work on a file that another program has open for writing, such as a log, and
+that program can keep writing, rename or delete the file meanwhile. The copy
+holds what was in the file as it was read.
+
 Options come before the paths and can be combined, e.g. `push -rf build`:
 
 - **`-f` replaces.** Without it a transfer only creates new files and fails

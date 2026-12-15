@@ -211,6 +211,17 @@ int fs_list(const char *path, char *output)
     return 1;
 }
 
+/* Windows refuses an open that clashes with another program's handle. Share
+ * everything, so reading a file never stops its owner from writing, renaming
+ * or deleting it, and a file that is open for writing can be read. A log
+ * stays usable while it is pulled, as it does on other systems. */
+static HANDLE open_read(const WCHAR *name)
+{
+    return CreateFileW(name, GENERIC_READ,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                       OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+}
+
 int fs_cat(const char *path, char *output)
 {
     WCHAR name[NATIVE_CAP];
@@ -219,8 +230,7 @@ int fs_cat(const char *path, char *output)
     BOOL ok;
     strcpy(output, "File unavailable.");
     if (!lookup(path, name, EXISTING_FILE)) return 0;
-    file = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
-                       FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    file = open_read(name);
     if (file == INVALID_HANDLE_VALUE) return 0;
     ok = GetFileType(file) == FILE_TYPE_DISK &&
          ReadFile(file, output, OUTPUT_MAX + 1, &count, NULL);
@@ -284,8 +294,7 @@ TransferFile *fs_open_transfer(const char *path, int mode)
     if (writing) {
         file->handle = create_staging(file);
     } else {
-        file->handle = CreateFileW(file->target, GENERIC_READ, FILE_SHARE_READ, NULL,
-                                   OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        file->handle = open_read(file->target);
     }
     if (file->handle == INVALID_HANDLE_VALUE) {
         free(file);
