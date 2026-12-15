@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $mode = if ($Encrypt) { '--encrypt' } else { '' }
 $otherMode = if ($Encrypt) { '' } else { '--encrypt' }
 $algorithm = if ($Encrypt) { 'chacha20-hmac-sha256' } else { 'none' }
-$dist = Join-Path (Split-Path $PSScriptRoot -Parent) 'dist'
+$dist = if ($env:ASSH_TEST_DIST) { $env:ASSH_TEST_DIST } else { Join-Path (Split-Path $PSScriptRoot -Parent) 'dist' }
 $temp = Join-Path ([IO.Path]::GetTempPath()) ("assh-" + [guid]::NewGuid())
 $localDir = "$temp-client"
 

@@ -8,7 +8,7 @@
 - Environments where a minimal, less-secure SSH-compatible protocol is acceptable (e.g., internal agent tooling, controlled networks, legacy hardware).
 - AI agent use-cases that may later benefit from non-standard extensions (to be defined).
 
-The shared C code targets C11 or earlier. Supported builds are Windows 11 x64 with **MSVC** and Linux x64, ARM, ARM64 and RISC-V 64 with **Clang** or **GCC**.
+The shared C code targets C11 or earlier. Supported builds are Windows x64, x86, ARM64 and ARM with **MSVC** and Linux x64, ARM, ARM64 and RISC-V 64 with **Clang** or **GCC**.
 
 ### Naming
 
@@ -122,7 +122,7 @@ The server must understand these even when the underlying OS is not POSIX.
 
 ## Build & Tooling
 
-- Windows x64: `publish_windows_x64.bat test` (MSVC and Windows SDK, PowerShell smoke tests).
+- Windows: `publish_windows_<target>.bat test` for `x64`, `x86`, `arm64` or `arm` (MSVC and Windows SDK, PowerShell smoke tests). Keep the shared build in `scripts\publish_windows.bat`. Builds for another CPU use `dist\windows-<target>\`, and tests need a host able to run the target binaries.
 - Linux: `./publish_linux_<target>.sh test` for `x64`, `arm`, `arm64` or `riscv` (RV64). Keep the shared build in `scripts/publish_linux.sh`. Tests require Python 3 and a host able to run the target binaries.
 - Native builds publish the client and server in `dist/`. Linux cross builds use `dist/linux-<architecture>/` and a matching cross compiler. Omit `test` to build only.
 - Keep the required password handshake, default file commands, native paths, the `os` command, host command execution, streamed output, concurrent sessions and `-f`/`-r` transfers covered by both smoke suites.
@@ -134,7 +134,7 @@ The server must understand these even when the underlying OS is not POSIX.
 - Keep cryptographic code isolated, self-contained, and clearly marked as basic privacy for trusted networks, not full SSH security.
 - When adding platform code, isolate it behind small functions.
 - Do not introduce external dependencies unless absolutely necessary.
-- Keep `publish_windows_x64.bat` usable on a stock Win11 developer machine with MSVC installed.
+- Keep the `publish_windows_<target>.bat` scripts usable on a stock Win11 developer machine with MSVC installed.
 - Leave extension points for future agent-specific protocol features.
 
 ---

@@ -51,17 +51,38 @@ For example, with RISC-V QEMU registered through `binfmt_misc` and a static
 target libc, use `LDFLAGS=-static ./publish_linux_riscv.sh test` to avoid
 needing a target dynamic loader on the host.
 
-### Windows 11 x64
+### Windows
 
 Install Visual Studio or Build Tools with **Desktop development with C++**
-(MSVC with C11 support and the Windows SDK). From PowerShell at the repo root:
+(MSVC with C11 support and the Windows SDK). From PowerShell at the repo
+root, choose one script for the target CPU:
 
 ```powershell
-.\publish_windows_x64.bat test
+.\publish_windows_x64.bat     # x86-64
+.\publish_windows_x86.bat     # 32-bit x86
+.\publish_windows_arm64.bat   # ARM64
+.\publish_windows_arm.bat     # 32-bit ARM
 ```
 
-The batch file uses the current developer environment (use an x64 prompt)
-or locates MSVC via `vswhere` and sets up the x64 tools.
+Each script uses a developer prompt that already targets that CPU, or
+locates MSVC via `vswhere` and sets up the right tools itself. The x64 and
+x86 compilers come with the C++ workload. The ARM targets need one more
+component from the Visual Studio Installer:
+
+- **ARM64**: the C++ ARM64 build tools.
+- **32-bit ARM**: the C++ ARM build tools, which Visual Studio 2022 is the
+  last version to have, and Windows SDK 10.0.22621 or older. The script picks
+  that SDK itself. Windows 11 24H2 and later no longer run 32-bit ARM
+  programs.
+
+A build for this computer's own CPU publishes `dist\assh.exe` and
+`dist\asshd.exe`. The others go to `dist\windows-x86\`, `dist\windows-arm64\`,
+`dist\windows-arm\` or `dist\windows-x64\` so they don't replace the native
+binaries.
+
+Append `test` to run the suite, e.g. `.\publish_windows_x64.bat test`. Tests
+need a computer that can run the target programs: x64 Windows also runs the
+x86 build, but not the ARM ones.
 
 ## First session
 
