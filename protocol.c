@@ -61,6 +61,42 @@ int valid_line(const char *line)
     return n > 0 && n <= COMMAND_MAX && valid_text(line, n, 0);
 }
 
+/* Shell output may hold control bytes or invalid UTF-8 the reply parser would
+ * reject. Keep valid characters and replace each stray byte with '?'. */
+void make_text(char *data, size_t *length)
+{
+    size_t i = 0, n = *length;
+    while (i < n) {
+        unsigned int ch = (unsigned char)data[i];
+        unsigned int extra, minimum, code, j;
+        int bad = 0;
+        if (ch < 128) {
+            if (ch != '\t' && ch != '\r' && ch != '\n' && (ch < 32 || ch == 127))
+                data[i] = '?';
+            ++i;
+            continue;
+        }
+        if (ch < 0xc2 || ch > 0xf4) { data[i++] = '?'; continue; }
+        if (ch < 0xe0) { extra = 1; minimum = 0x80; code = ch & 0x1f; }
+        else if (ch < 0xf0) { extra = 2; minimum = 0x800; code = ch & 0x0f; }
+        else { extra = 3; minimum = 0x10000; code = ch & 0x07; }
+        if (extra > n - 1 - i) { data[i++] = '?'; continue; }
+        for (j = 1; j <= extra; ++j) {
+            unsigned int byte = (unsigned char)data[i + j];
+            if ((byte & 0xc0) != 0x80) { bad = 1; break; }
+            code = (code << 6) | (byte & 0x3f);
+        }
+        if (bad || code < minimum || code > 0x10ffff ||
+            (code >= 0xd800 && code <= 0xdfff) || (code >= 0x80 && code <= 0x9f)) {
+            data[i++] = '?';
+            continue;
+        }
+        i += extra + 1;
+    }
+    data[n] = '\0';
+    *length = n;
+}
+
 static int refill(Connection *c)
 {
     int n = transport_read(c);

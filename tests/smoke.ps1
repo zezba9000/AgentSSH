@@ -119,10 +119,10 @@ try {
     $script:password = 'smoke-test'
     $server = Start-Child 'asshd.exe' $serverArgs $temp
     Check ((Read-Log $server).Contains("listening on 127.0.0.1:$port ")) 'loopback binding'
-    Client 'gcc --version extra' 2
-    Check ((Read-Log $server) -ceq 'asshd> gcc --version extra') 'server logs commands'
+    Client 'echo partial& exit 3' 2
+    Check ((Read-Log $server) -ceq 'asshd> echo partial& exit 3') 'server logs commands'
     $errorLine = $server.StandardError.ReadLineAsync()
-    Check ($errorLine.Wait(5000) -and $errorLine.Result -eq 'asshd: Usage: gcc --version') 'server logs errors'
+    Check ($errorLine.Wait(5000) -and $errorLine.Result -eq 'asshd: [exit 3]') 'server logs only the exit status'
     # Drain redirected logs so a maximum-length command cannot fill the pipe.
     $serverLog = $server.StandardOutput.ReadToEndAsync()
     $serverErrors = $server.StandardError.ReadToEndAsync()
@@ -132,7 +132,14 @@ try {
     Client 'ls' 1
     $script:password = 'smoke-test'
     Client 'status' 1 -clientMode $otherMode
-    Check ((Client 'status') -match "encryption=$algorithm files=read-create transfers=pull,push") 'transport and file access'
+    Check ((Client 'status') -match "encryption=$algorithm files=read-create transfers=pull,push exec=on") 'transport and file access'
+    # Anything that is not a portable command runs in cmd.exe on the server.
+    Check ((Client 'echo %CD%') -eq $temp) 'host shell starts in the session directory'
+    Check ((Client 'if defined ASSH_PASSWORD (echo leaked) else (echo clean)') -ceq 'clean') 'host shell has no password'
+    Check ((Client 'echo abc| findstr b') -ceq 'abc') 'host shell pipe'
+    Check ((Client 'exec echo one& echo two') -ceq "one`r`ntwo") 'host shell command sequence'
+    $shell = Client 'shell' 0 "cd some files`r`necho %CD%`r`necho made> made.txt`r`ncat made.txt`r`nexit`r`n"
+    Check ($shell.Contains("assh> $($sub.FullName)`r`nassh> `r`nassh> made")) "host shell session: $shell"
     Check ((Client 'ls') -eq 'some files/') 'ls uses the server working directory'
     $start = $temp.Replace('\', '/')
     $parent = $sub.Parent.Parent.FullName.Replace('\', '/')
@@ -174,6 +181,9 @@ try {
     Client 'status' 1
     $script:password = 'smoke-test'
     Check ((Client 'ls') -match 'some files/') 'directory listing'
+    Check ((Client 'status') -match ' exec=off') 'no host shell with --root'
+    Client 'ver' 2
+    Check ((Client 'echo %CD%') -ceq '%CD%') 'portable echo with --root'
     Check ((Client 'cat limit.txt').Length -eq 65536) 'maximum reply'
     Client 'cat large.txt' 2
     Client 'cd ..' 2

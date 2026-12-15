@@ -1,9 +1,11 @@
 # AgentSSH
 
 AgentSSH is a small, SSH-style client (`assh`) and server (`asshd`) for
-systems where a full SSH stack is impractical. It provides an interactive
-prompt, one-shot commands, and an optional client-side HTTP API for agents.
-The same command interpreter can run on a host without a POSIX shell.
+systems where a full SSH stack is impractical. After one password login, a
+person or an agent runs commands on the remote computer as if they were typed
+there. It provides an interactive prompt, one-shot commands, and an optional
+client-side HTTP API for agents. A small set of portable commands works the
+same way on every host, including one without a POSIX shell.
 
 **This is not the SSH wire protocol.** `ASSH/1` works between AgentSSH peers,
 not with OpenSSH, PuTTY or `sshd`. Use `--encrypt` on both programs for
@@ -64,9 +66,11 @@ or locates MSVC via `vswhere` and sets up the x64 tools.
 ## First session
 
 Start the server in one terminal and enter a nonempty password when prompted.
-Sessions start in the directory where you launch `asshd`. By default,
-authenticated clients can browse local drives, read files and create new files
-with the server account's permissions. Use `--root` to limit this to one tree.
+Sessions start in the directory where you launch `asshd`. By default, an
+authenticated client can run any command with the server account's
+permissions, exactly as that user could at the server's own terminal. Use
+`--no-exec` to allow only the portable file commands, or `--root` to also
+limit those to one tree.
 
 ```powershell
 .\dist\asshd.exe --bind 127.0.0.1
@@ -83,7 +87,7 @@ not displayed as you type. No `--root` or other flag is needed.
 .\dist\assh.exe 127.0.0.1
 ```
 
-At `assh>` type `ls` to list the server's working directory. For example:
+At `assh>` type commands for the server. For example:
 
 ```text
 assh> pwd
@@ -92,10 +96,17 @@ assh> ls tests
 crypto_test.c
 smoke.ps1
 smoke.py
+assh> gcc --version
+gcc (GCC) 15.2.0
+assh> cd tests
+E:/Dev/AgentSSH/tests
+assh> git status --short
 assh> exit
 ```
 
-To run one command and disconnect, use `.\dist\assh.exe 127.0.0.1 ls`.
+To run one command and disconnect, use `.\dist\assh.exe 127.0.0.1 ls`. Quote a
+command that uses shell syntax so your local shell passes it on unchanged:
+`./dist/assh 192.168.1.20 'make 2>&1 | tail -n 20'`.
 
 The server handles **one active session at a time**. Exit the prompt before
 starting another client or the HTTP bridge. Use Ctrl+C to stop the server
@@ -106,18 +117,21 @@ as `asshd> COMMAND` before processing it. Errors go to stderr. For example:
 
 ```text
 asshd> gcc --version
-asshd> cat missing.txt
-asshd: File unavailable.
+asshd> make test
+asshd: [exit 2]
+asshd> pull missing.txt
+asshd: Cannot open remote file.
 ```
 
-The server doesn't log handshake passwords, successful replies, or file
-contents. Command arguments are visible, so don't put secrets in commands.
+The server doesn't log handshake passwords, successful replies, command
+output, or file contents. For a failed host command it logs only the exit
+status. Command arguments are visible, so don't put secrets in commands.
 For transfers, the server sees only the remote path.
 
 ## Options
 
 ```text
-asshd [--encrypt] [-p PORT] [--bind IPv4] [--root DIRECTORY]
+asshd [--encrypt] [-p PORT] [--bind IPv4] [--root DIRECTORY] [--no-exec]
 assh  [--encrypt] [-p PORT] HOST [COMMAND [ARG ...]]
 assh  [--encrypt] [-p PORT] --http HTTP_PORT HOST
 ```
@@ -127,8 +141,11 @@ assh  [--encrypt] [-p PORT] --http HTTP_PORT HOST
   `HOST` is an IPv4 address or hostname.
 - `--bind IPv4` selects the server's local address (default `0.0.0.0`, all
   IPv4 interfaces). Use `--bind 127.0.0.1` for loopback only.
+- `--no-exec` turns off host commands. Clients keep the portable commands
+  and file transfers. `status` reports `exec=off`.
 - `--root DIRECTORY` restricts file commands to that directory and its
-  descendants. Use `--root .` for the previous launch-directory-only behavior.
+  descendants, and implies `--no-exec` because a host command could leave it.
+  Use `--root .` for the previous launch-directory-only behavior.
 - `--http HTTP_PORT` runs the client as a local JSON bridge instead of a
   terminal prompt. The HTTP port is independent of the AgentSSH port.
 - `--help` prints usage. For a one-shot command, exit code `0` means success,
@@ -174,21 +191,19 @@ offline password guessing. There is no forward secrecy or independent server
 identity. Record sizes and timing remain visible. Do not use the same
 password in cleartext mode.
 
-## Portable commands
+## Commands
 
-Commands are case-sensitive. `shell` and `exec` use the command list below,
-not the operating system's shell. There is no expansion, redirection, piping,
-or fallback to arbitrary programs.
+The server handles a few portable commands itself, so they work the same on
+every platform and with `--root` or `--no-exec`. Everything else is a host
+command. Commands are case-sensitive.
 
 - `help` — list server commands.
-- `status` — report protocol version, shell type, encryption and file access.
+- `status` — report protocol version, encryption, file access and `exec=on` or `exec=off`.
 - `shell` — start an interactive session when used as the CLI command.
   Inside a session or via HTTP, return the shell greeting.
-- `exec COMMAND` — run one supported command, e.g. `exec echo hello`. The prefix is optional.
+- `exec COMMAND` — run a command. The prefix is optional: `exec make` and `make` are the same.
 - `echo [TEXT]` — return the rest of the line as text.
 - `date` — return the server's UTC time, e.g. `2026-12-11T21:00:00Z`.
-- `dotnet --info` — report the server's .NET SDK and runtime information.
-- `gcc --version` — report the server's GCC version.
 - `pwd` — show the session directory using forward slashes.
 - `cd [PATH]` — change the session directory; no path resets it to `/`.
 - `ls [PATH]` — list the specified directory or the current one. Directories end in `/`.
@@ -197,16 +212,56 @@ or fallback to arbitrary programs.
 - `push LOCAL [REMOTE]` — upload a file from the client to the server.
 - `exit` or `quit` — leave the interactive client locally. These are not HTTP commands.
 
-### Server diagnostics
+### Host commands
 
-`asshd` looks up `dotnet` and `gcc` in absolute directories on its own
-`PATH` at startup. If a tool is missing, check the server account's `PATH`
-and restart `asshd` after installing it. Keep these directories trusted.
-Only the two exact options above are supported. Each request runs the tool
-without `ASSH_PASSWORD`, outside the session directory, so `cd` does not
-select a different SDK or executable. These are host reports even with
-`--root`. Combined stdout and stderr must be UTF-8 text of at most 64 KiB.
-The server stops a diagnostic after eight seconds.
+Any other command line runs in the server's own shell: `/bin/sh -c` on Linux
+and `cmd.exe /C` on Windows. Pipes, redirection, quoting, variables and
+`&&` work as they do at that computer's terminal:
+
+```text
+assh> gcc --version
+assh> dotnet --info
+assh> git log --oneline | head -n 5
+assh> cd build && make 2>&1 | tail -n 20
+assh> powershell -NoProfile -Command "Get-Process | Select-Object -First 5"
+```
+
+- **Rights and environment.** A command runs as the account that started
+  `asshd`, with that process's environment and `PATH`, minus `ASSH_PASSWORD`.
+  Start `asshd` from a terminal where the tools you need already work.
+- **Directory.** A command starts in the session directory. Use `cd PATH` on
+  its own line to move the session. It follows links, and accepts quotes, `~`
+  on Linux and `%VARIABLES%` on Windows. A `cd` inside a longer command line,
+  such as `cd build && make`, applies to that line only. Variables set by one
+  command are not kept for the next.
+- **Output.** The reply arrives when the command ends, with stdout and stderr
+  combined in order. Bytes that are not UTF-8 text are shown as `?`. A reply
+  holds 64 KiB: longer output keeps the end and starts with
+  `[earlier output truncated]`. Redirect to a file and `pull` it to get
+  everything.
+- **Exit status.** Status 0 is success. Otherwise the reply is an error whose
+  last line is `[exit N]`, the CLI returns `2`, and HTTP returns `422`.
+- **No terminal.** Input is empty and there is no console, so a program that
+  prompts or draws a full-screen interface fails or exits at once. Use each
+  tool's non-interactive options.
+- **Running time.** There is no time limit; the session waits for the
+  command to end. Closing the client (Ctrl+C) stops a running command and
+  the programs it started.
+- **Background programs.** Send their output somewhere other than the reply,
+  e.g. `nohup ./server > server.log 2>&1 &` or
+  `start "" /b server.exe > server.log 2>&1`. They keep running after the
+  command returns and after you disconnect. On Linux, a background program
+  that still writes to the reply holds the session until it exits.
+- **Portable names come first.** `ls`, `cat` and `cd` first try the rest of
+  the line as one path. If that is not an existing path, the line goes to the
+  host shell, so `ls -la` and `cat a.txt b.txt` work on Linux. `echo` goes to
+  the host shell when the text contains shell syntax such as `$`, `>`, `|`,
+  `%` or quotes. Use the full name, e.g. `/bin/ls`, to skip the portable
+  command. Windows has no `ls` or `cat` program; use `dir` and `type` for
+  their options.
+
+With `--no-exec` or `--root`, only the portable commands are available, with
+no expansion, redirection or piping, and any other command is rejected.
 
 ### Binary file transfers
 
@@ -239,8 +294,10 @@ copy individual files, not directories, metadata or permissions.
 
 Use `/` to separate path components. Sessions start in the server's working
 directory. With `--root`, the selected directory becomes `/` and attempts to
-move above it are rejected. File commands work with directories and regular
-files only, and do not follow symbolic links. Use a trusted, stable tree.
+move above it are rejected. The portable file commands and transfers work
+with directories and regular files only, and do not follow symbolic links.
+Without `--root` or `--no-exec`, `cd` through a link moves the session to
+the directory it points to. Use a trusted, stable tree.
 Transfers require a filesystem supporting `RENAME_NOREPLACE`.
 
 ### Navigating Windows paths
@@ -256,8 +313,11 @@ the working directory between commands. In JSON, prefer forward slashes
 (`{"command":"cd C:/"}`) or escape backslashes (`{"command":"cd C:\\"}`).
 
 With `--root`, `/` means the specified directory. Drive paths and attempts
-to move above `/` are rejected. In either mode, network shares, device paths,
-alternate data streams and reparse points such as junctions are unsupported.
+to move above `/` are rejected. In either mode, the portable file commands
+and transfers do not support network shares, device paths, alternate data
+streams or reparse points such as junctions. Without `--root` or `--no-exec`,
+`cd` can still enter a junction or a `%VARIABLE%` path on a local drive, and
+host commands such as `dir` and `type` work there.
 The path checks are not an OS sandbox; use a trusted, stable tree.
 
 ## Client HTTP API
@@ -288,7 +348,8 @@ Invoke-RestMethod "$api/command" -Method Post -ContentType 'application/json' `
 
 - `GET /status` sends `status` to the connected server.
 - `POST /command` accepts exactly one JSON field, `command`, containing a
-  command listed above. Example: `{"command":"ls /"}`.
+  portable or host command. Examples: `{"command":"ls /"}` and
+  `{"command":"git status --short"}`.
 
 Both endpoints return JSON. For example, the `echo` request returns:
 
@@ -310,7 +371,9 @@ Invoke-RestMethod "$api/command" -Method Post -ContentType 'application/json' `
 ```
 
 For an upload, use `{"command":"push input.bin jobs/input.bin"}`. The HTTP
-request waits for completion, so set the caller's timeout accordingly.
+request waits for a transfer or a host command to complete, so set the
+caller's timeout accordingly. Requests are handled one at a time: a build
+that takes ten minutes holds the bridge for ten minutes.
 `cat` remains a text-output command and returns its text in the JSON response.
 
 Responses use `200` for success, `400` for an invalid request, `422` for a
@@ -380,6 +443,8 @@ provide secure random bytes or fail the handshake, never use `rand()` or a
 clock seed. There is no external crypto library.
 
 `protocol.c` handles command framing and validation. `commands.c` implements the
-portable command set. `win32_*.c` and `linux_*.c` implement the platform
-interfaces in `assh.h`. `http.c` is linked only into the client.
+portable command set and passes other lines to `host_exec`. `win32_*.c` and
+`linux_*.c` implement the platform interfaces in `assh.h`; `*_exec.c` holds
+the host shell adapter. A port without a shell can return an error from
+`host_exec` and keep the portable commands. `http.c` is linked only into the client.
 The shared C code targets C11 or earlier.

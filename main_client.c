@@ -135,7 +135,9 @@ int main(int argc, char **argv)
         net_cleanup();
         return 1;
     }
-    if (!net_timeout(&server, 10000) || !client_handshake(&server, password, encrypt)) {
+    /* Only the handshake is timed. A remote command may run for a long time. */
+    if (!net_timeout(&server, 10000) || !client_handshake(&server, password, encrypt) ||
+        !net_timeout(&server, 0)) {
         fputs("AgentSSH handshake failed. Check the password and --encrypt on both peers.\n",
               stderr);
     } else if (http_port) {

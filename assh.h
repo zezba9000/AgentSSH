@@ -48,6 +48,9 @@ int parse_number(const char *s, unsigned int max, unsigned int *number);
 int valid_port(const char *s);
 int valid_text(const char *data, size_t length, int multiline);
 int valid_line(const char *line);
+/* Rewrite data in place as valid multiline UTF-8 text, replacing any stray or
+ * malformed byte with '?'. Terminates output with a NUL at the new length. */
+void make_text(char *data, size_t *length);
 int client_handshake(Connection *c, const char *password, int encrypt);
 int server_handshake(Connection *c, const char *password, int encrypt);
 int send_reply(Connection *c, int ok, const char *output);
@@ -59,6 +62,7 @@ int request(Connection *c, const char *command, char *output);
 typedef struct {
     char cwd[PATH_CAP];
     int encrypted;
+    int exec_enabled;
 } Session;
 
 /* No explicit root: start at the host working directory. Adapters resolve
@@ -68,14 +72,27 @@ int fs_resolve(const char *cwd, const char *arg, char *path);
 int fs_directory(const char *path);
 int fs_list(const char *path, char *output);
 int fs_cat(const char *path, char *output);
-int execute(Session *session, const char *command, char *output);
+int execute(Connection *client, Session *session, const char *command, char *output);
 
-/* Server-only diagnostics. No program names or arguments from the wire. */
-enum Diagnostic { DOTNET_INFO, GCC_VERSION };
-enum DiagnosticResult { DIAG_OK, DIAG_MISSING, DIAG_FAILED, DIAG_TIMEOUT, DIAG_TOO_LONG };
-#define DIAG_TIMEOUT_MS 8000
-void init_diagnostics(void);
-enum DiagnosticResult diagnostic(enum Diagnostic tool, char *output, size_t *length);
+/* Server only: run one command line through the host's native shell
+ * (/bin/sh -c or cmd.exe /C), starting in cwd, with the server account's
+ * rights, no input and no ASSH_PASSWORD. The reply is the combined stdout
+ * and stderr. Returns 1 for exit status 0, 0 otherwise, and -1 if the client
+ * disconnects first, in which case the command is terminated. */
+int host_exec(Connection *client, const char *cwd, const char *command, char *output);
+/* Resolve a directory as the host shell would, following links and expanding
+ * ~ (Linux) or %VARIABLES% (Windows). Used when fs_directory rejects a path. */
+int host_chdir(const char *cwd, const char *arg, char *path);
+
+/* Shared by the host_exec adapters. Keeps the newest 64 KiB of output. */
+typedef struct {
+    char *text;
+    size_t length;
+    int truncated;
+} ExecOutput;
+void exec_collect(ExecOutput *out, const char *data, size_t length);
+/* Makes the reply text and reports the exit status of a failed command. */
+int exec_finish(ExecOutput *out, unsigned long status);
 
 /* Binary transfers. A destination is staged until fs_finish(..., 1). */
 typedef struct TransferFile TransferFile;

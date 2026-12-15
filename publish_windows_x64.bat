@@ -17,7 +17,7 @@ set "FLAGS=/nologo /std:c11 /utf-8 /W4 /O2 /MT /D_CRT_SECURE_NO_WARNINGS /Fobuil
 set "LIBS=/link ws2_32.lib /MANIFEST:EMBED /MANIFESTINPUT:utf8.manifest"
 set "COMMON=protocol.c transport.c transfer.c crypto.c win32_net.c win32_fs.c win32_password.c win32_random.c"
 cl %FLAGS% /Fedist\assh.exe main_client.c http.c %COMMON% %LIBS% || goto failed
-cl %FLAGS% /Fedist\asshd.exe main_server.c commands.c win32_diagnostics.c %COMMON% %LIBS% || goto failed
+cl %FLAGS% /Fedist\asshd.exe main_server.c commands.c win32_exec.c %COMMON% %LIBS% || goto failed
 if /i "%~1"=="test" (
     cl %FLAGS% /Febuild\crypto_test.exe tests\crypto_test.c crypto.c || goto failed
     build\crypto_test.exe || goto failed

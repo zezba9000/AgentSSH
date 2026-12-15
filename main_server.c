@@ -5,7 +5,8 @@
 
 #define DEFAULT_BIND "0.0.0.0"
 
-static void serve(Connection *client, const char *password, int encrypt, const char *start)
+static void serve(Connection *client, const char *password, int encrypt,
+                  const char *start, int exec_enabled)
 {
     Session session;
     char command[COMMAND_MAX + 2];
@@ -17,6 +18,7 @@ static void serve(Connection *client, const char *password, int encrypt, const c
         return;
     }
     session.encrypted = client->encrypted;
+    session.exec_enabled = exec_enabled;
     strcpy(session.cwd, start);
     while (read_line(client, command, sizeof(command))) {
         int ok;
@@ -29,13 +31,18 @@ static void serve(Connection *client, const char *password, int encrypt, const c
             if (!strncmp(command, "pull ", 5) || !strncmp(command, "push ", 5))
                 ok = server_transfer(client, session.cwd, command, output);
             else
-                ok = execute(&session, command, output);
+                ok = execute(client, &session, command, output);
         }
         if (ok < 0) {
-            fputs("asshd: File transfer interrupted or invalid transfer data.\n", stderr);
+            fputs("asshd: Client disconnected during a command or sent invalid transfer data.\n",
+                  stderr);
             break;
         }
-        if (!ok) fprintf(stderr, "asshd: %s\n", output);
+        if (!ok) {
+            /* A failed host command ends with its exit status. Keep its output private. */
+            const char *last = strrchr(output, '\n');
+            fprintf(stderr, "asshd: %s\n", last ? last + 1 : output);
+        }
         if (!send_reply(client, ok, output)) {
             fputs("asshd: Failed to send reply.\n", stderr);
             break;
@@ -45,10 +52,11 @@ static void serve(Connection *client, const char *password, int encrypt, const c
 
 static void usage(void)
 {
-    puts("Usage: asshd [--encrypt] [-p PORT] [--bind IPv4] [--root DIRECTORY]\n"
+    puts("Usage: asshd [--encrypt] [-p PORT] [--bind IPv4] [--root DIRECTORY] [--no-exec]\n"
          "Defaults: " DEFAULT_BIND ":" ASSH_PORT " (all IPv4 interfaces), start in the current directory.\n"
+         "Runs client commands on this host's shell with the server account's rights.\n"
+         "Use --no-exec (or --root) for the built-in file commands only.\n"
          "Use --bind 127.0.0.1 for local connections only.\n"
-         "Clients can read and create files. Use --root to limit access to one tree.\n"
          "Password required: enter it at startup or set ASSH_PASSWORD.\n"
          "Use --encrypt on both peers for encrypted AgentSSH. Default: cleartext.");
 }
@@ -59,13 +67,15 @@ int main(int argc, char **argv)
     const char *password;
     char start[PATH_CAP];
     Connection listener, client;
-    int i, encrypt = 0;
+    int i, encrypt = 0, no_exec = 0, exec_enabled;
     for (i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--help")) {
             usage();
             return 0;
         } else if (!strcmp(argv[i], "--encrypt")) {
             encrypt = 1;
+        } else if (!strcmp(argv[i], "--no-exec")) {
+            no_exec = 1;
         } else if (!strcmp(argv[i], "--bind") && i + 1 < argc) {
             address = argv[++i];
         } else if (!strcmp(argv[i], "-p") && i + 1 < argc) {
@@ -77,6 +87,8 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    /* A root-limited server is a file browser, so it never runs shell commands. */
+    exec_enabled = !no_exec && !root;
     if (!valid_port(port)) {
         fputs("Invalid port.\n", stderr);
         return 2;
@@ -87,19 +99,18 @@ int main(int argc, char **argv)
     }
     password = read_password("Set AgentSSH server password: ");
     if (!password) return 2;
-    init_diagnostics();
     if (!net_init()) return 1;
     if (!net_listen(&listener, address, port)) {
         fprintf(stderr, "Cannot listen on %s:%s.\n", address, port);
         net_cleanup();
         return 1;
     }
-    printf("asshd listening on %s:%s (%s, password required, read/create %s: %s)\n",
-           address, port, encrypt ? ENC_NAME : "cleartext",
+    printf("asshd listening on %s:%s (%s, password required, exec=%s, read/create %s: %s)\n",
+           address, port, encrypt ? ENC_NAME : "cleartext", exec_enabled ? "on" : "off",
            root ? "root" : "local drives, starting directory", root ? root : start);
     fflush(stdout);
     while (net_accept(&listener, &client)) {
-        serve(&client, password, encrypt, start);
+        serve(&client, password, encrypt, start, exec_enabled);
         net_close(&client);
     }
     fputs("Accept failed.\n", stderr);

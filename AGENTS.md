@@ -29,6 +29,16 @@ The server requires a single nonempty shared password. Both programs use `ASSH_P
 
 After login, `ls`, `cd`, and `cat` work without special configuration. Sessions start in the server's working directory and can navigate local drives by default. Windows accepts both slash styles and returns canonical paths such as `C:/Users`. Only an explicit `--root` limits navigation to one tree with a virtual `/`.
 
+## Remote command execution
+
+This is the main purpose of AgentSSH: after the password login, the client (a person or an agent) runs commands on the server as if they were typed at that computer. The user owns both machines and has authenticated, so the server gives the session the same access as the account running `asshd`. Do not restrict this to an allowlist of programs.
+
+- Any line that is not a portable command runs through `host_exec` in the host's own shell (`/bin/sh -c`, `cmd.exe /C`), starting in the session directory, with combined stdout and stderr returned as the reply. A nonzero exit is an `ERR` reply ending in `[exit N]`.
+- Portable commands (`help`, `status`, `echo`, `date`, `pwd`, `cd`, `ls`, `cat`, `pull`, `push`) stay built in so they work on every host. `ls`, `cat` and `cd` fall back to the host shell when their argument is not an existing path, and `echo` when its text has shell syntax.
+- `cd` on its own line is the only state kept between commands. There is no terminal, input, or time limit. A client disconnect terminates the running command.
+- `--no-exec` turns host commands off. `--root` implies it, since a host command could leave the tree.
+- Never pass `ASSH_PASSWORD` to a child process.
+
 ## Encryption
 
 Encryption is optional. `--encrypt` on both peers selects ENC1, which derives
@@ -69,15 +79,15 @@ AgentSSH connection. Keep these requirements:
 - Entry points are `main_client.c` and `main_server.c`.
 - Keep protocol code separate from platform code (`win32_*.c` / `linux_*.c`).
 - Command execution should go through an abstract interface so the same high-level commands work on Windows and (future) non-POSIX targets.
-- `dotnet --info` and `gcc --version` are fixed server diagnostics. Resolve tools from trusted absolute `PATH` entries at startup. Never pass client input to an OS shell or the shared password to a child.
-- `asshd` logs authenticated commands and errors, not handshake input, successful replies or file contents.
+- Host commands go through `host_exec` / `host_chdir` in `linux_exec.c` and `win32_exec.c`. Shared output handling (`exec_collect`, `exec_finish`) lives in `commands.c`. A port without a shell can return an error from `host_exec`.
+- `asshd` logs authenticated commands and errors, not handshake input, successful replies, command output or file contents. For a failed host command it logs only the `[exit N]` line.
 - Prefer simple, explicit state machines over heavy frameworks.
 
 ### Suggested high-level command model (initial)
 
 Client → Server examples (exact wire format TBD):
 
-- `exec <command>` — run a command and stream output
+- `exec <command>` — run a command on the host and return its output (the prefix is optional)
 - `shell` — interactive shell (if supported on platform)
 - `status` — query agent/server capabilities
 - `pull REMOTE [LOCAL]` and `push LOCAL [REMOTE]` — binary file transfers to new files, respecting the server's `--root`
@@ -90,7 +100,7 @@ The server must understand these even when the underlying OS is not POSIX.
 - Windows x64: `publish_windows_x64.bat test` (MSVC and Windows SDK, PowerShell smoke tests).
 - Linux: `./publish_linux_<target>.sh test` for `x64`, `arm`, `arm64` or `riscv` (RV64). Keep the shared build in `scripts/publish_linux.sh`. Tests require Python 3 and a host able to run the target binaries.
 - Native builds publish the client and server in `dist/`. Linux cross builds use `dist/linux-<architecture>/` and a matching cross compiler. Omit `test` to build only.
-- Keep the required password handshake and default file commands covered by both smoke suites.
+- Keep the required password handshake, default file commands and host command execution covered by both smoke suites.
 
 ## Coding Guidelines for Agents
 

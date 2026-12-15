@@ -11,6 +11,7 @@ import socket
 import subprocess
 import tempfile
 import termios
+import time
 import unittest
 
 
@@ -70,53 +71,74 @@ class Smoke(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn(b"ASSH_PASSWORD", result.stderr)
 
-    def test_diagnostics_and_server_log(self):
-        # Fixed local stand-ins keep the tests independent of installed SDKs.
-        tools = self.remote.parent / "test tools"
-        tools.mkdir()
-        for name in ("dotnet", "gcc"):
-            tool = tools / name
-            tool.write_text('#!/bin/sh\n[ -z "${ASSH_PASSWORD+x}" ] || exit 1\n'
-                            'echo "${0##*/} received $*"\n')
-            tool.chmod(0o700)
+    def test_host_shell_and_server_log(self):
         self.mode = []
-        with background(self.server, self.remote, "password required",
-                        env=dict(ENV, PATH=str(tools))) as server:
+        real = self.remote / "real"
+        real.mkdir()
+        (self.remote / "link").symlink_to(real)
+        with background(self.server, self.remote, "exec=on") as server:
             self.cli("pwd", env=dict(ENV, ASSH_PASSWORD="incorrect-login"), code=1)
-            shell = self.cli(lines="dotnet --info\ngcc --version\nexit\n")
-            self.assertIn("dotnet received --info", shell)
-            self.assertIn("gcc received --version", shell)
-            self.assertEqual(self.cli("exec", "gcc", "--version"), "gcc received --version")
-            self.cli("dotnet", "--info", "extra", code=2)
-            self.cli("gcc", "--version;", "echo", "extra", code=2)
-            self.cli("unknown", code=2)
+            self.assertIn(" exec=on", self.cli("status"))
+            # The host shell starts in the session directory without the password.
+            self.assertEqual(self.cli("pwd | tr a-z A-Z; echo ${ASSH_PASSWORD-unset}"),
+                             f"{str(self.remote).upper()}\nunset")
+            self.assertEqual(self.cli("exec", "echo", "$((6 * 7))"), "42")
+            self.assertEqual(self.cli("echo", "plain text"), "plain text")
+            shell = self.cli(lines="cd link\npwd\necho data > made.txt\ncat made.txt\n"
+                                   "cd .. && ls -d real\nls -d .\ncd '../some files'\nexit\n")
+            self.assertIn(f"assh> {real}\nassh> {real}\nassh> \nassh> data\n"
+                          f"assh> real\nassh> .\nassh> {self.remote}/some files\n", shell)
+            self.assertEqual((real / "made.txt").read_text(), "data\n")
+
+            self.assertEqual(self.cli("echo partial; exit 3", code=2), "partial\n[exit 3]")
+            self.assertIn("[exit 127]", self.cli("missing-program", "--version", code=2))
+            self.assertEqual(self.cli("printf 'a\\377b\\033c'"), "a?b?c")
+            big = self.cli("seq 1 20000")
+            self.assertTrue(big.startswith("[earlier output truncated]\n"))
+            self.assertTrue(big.endswith("\n19999\n20000"))
+            self.assertLessEqual(len(big), 65536)
             self.cli("pull", "missing", code=2)
             self.cli("cat", "some files/note.txt")
+
+            # A client that leaves stops its command and frees the server.
+            with subprocess.Popen([*self.client, HOST, "echo $$ > pid; exec sleep 60"],
+                                  cwd=self.local, env=ENV, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL) as client:
+                try:
+                    pid = self.remote / "pid"
+                    for _ in range(100):
+                        if pid.exists() and pid.read_text().strip():
+                            break
+                        time.sleep(0.05)
+                    command = Path("/proc") / pid.read_text().strip()
+                    self.assertTrue(command.exists())
+                finally:
+                    client.kill()
+            self.assertEqual(self.cli("echo", "next"), "next")
+            self.assertFalse(command.exists())
+
             server.terminate()
             log, _ = server.communicate(timeout=5)
             self.assertIn("authentication failed", log)
             self.assertNotIn("incorrect-login", log)
             self.assertNotIn(ENV["ASSH_PASSWORD"], log)
-            self.assertIn("asshd> dotnet --info\nasshd> gcc --version\n", log)
-            self.assertIn("asshd> unknown\nasshd: Unsupported command", log)
+            self.assertIn("asshd> echo partial; exit 3\nasshd: [exit 3]\n", log)
             self.assertIn("asshd> pull missing\nasshd: Cannot open remote file", log)
-            self.assertNotIn("gcc received", log)
+            self.assertIn("asshd: Client disconnected during a command", log)
+            self.assertNotIn("partial\n", log)
             self.assertNotIn("one\ntwo", log)
 
-        (tools / "gcc").write_text("#!/bin/sh\necho 'tool failed' >&2\nexit 1\n")
-        (tools / "dotnet").write_text("#!/bin/sh\nprintf '%65537s' x\n")
-        with background(self.server, self.remote, "password required",
-                        env=dict(ENV, PATH=str(tools))):
-            self.assertEqual(self.cli("gcc", "--version", code=2), "tool failed")
-            self.assertIn("exceeds 64 KiB", self.cli("dotnet", "--info", code=2))
-            self.assertEqual(self.cli("echo", "ready"), "ready")
-
-        with background(self.server, self.remote, "password required",
-                        env=dict(ENV, PATH=".")) as server:
-            self.cli("gcc", "--version", code=2)
-            server.terminate()
-            log, _ = server.communicate(timeout=5)
-            self.assertIn("gcc not found on the server's PATH", log)
+        # --no-exec and --root keep only the portable commands.
+        for limit in (["--no-exec"], ["--root", "."]):
+            with background([*self.server, *limit], self.remote, "exec=off") as server:
+                self.assertIn(" exec=off", self.cli("status"))
+                self.assertEqual(self.cli("echo", "$HOME"), "$HOME")
+                self.assertIn("Unsupported command", self.cli("uname", code=2))
+                self.cli("ls", "-la", code=2)
+                self.cli("cd", "link", code=2)
+                server.terminate()
+                log, _ = server.communicate(timeout=5)
+                self.assertIn("asshd> uname\nasshd: Unsupported command", log)
 
     def test_terminal_password(self):
         master, terminal = os.openpty()

@@ -1,0 +1,191 @@
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <windows.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+#include "assh.h"
+
+/* Run cmd.exe from the system directory, never from the session directory.
+ * Select UTF-8 first so its output is valid reply text, then clear the error
+ * level so only the client's command decides the exit status. */
+#define SHELL_PREFIX L"cmd.exe /D /S /C \"chcp 65001>nul 2>&1&ver>nul&"
+
+static int failed(char *output)
+{
+    strcpy(output, "Cannot start the server's shell.");
+    return 0;
+}
+
+/* Remove the shared password from the child environment, not the server's. */
+static WCHAR *child_environment(void)
+{
+    static const WCHAR key[] = L"ASSH_PASSWORD=";
+    WCHAR *env = GetEnvironmentStringsW(), *copy, *write;
+    const WCHAR *p;
+    size_t length = 1;
+    if (!env) return NULL;
+    for (p = env; *p; p += wcslen(p) + 1) length += wcslen(p) + 1;
+    copy = calloc(length, sizeof(WCHAR));
+    if (copy) {
+        write = copy;
+        for (p = env; *p; p += wcslen(p) + 1) {
+            size_t n = wcslen(p) + 1;
+            if (!_wcsnicmp(p, key, wcslen(key))) continue;
+            wmemcpy(write, p, n);
+            write += n;
+        }
+    }
+    FreeEnvironmentStringsW(env);
+    return copy;
+}
+
+/* The session path is C:/dir. Windows APIs here need C:\dir. */
+static int native_path(const char *path, WCHAR *native)
+{
+    WCHAR *p;
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, native, PATH_CAP))
+        return 0;
+    for (p = native; *p; ++p) {
+        if (*p == L'/') *p = L'\\';
+    }
+    return 1;
+}
+
+/* A waiting client sends nothing, so a readable socket has closed. */
+static int client_lost(SOCKET s, int *watch)
+{
+    struct timeval none = {0, 0};
+    fd_set readable;
+    char probe;
+    if (!*watch) return 0;
+    FD_ZERO(&readable);
+    FD_SET(s, &readable);
+    if (select(0, &readable, NULL, NULL, &none) <= 0) return 0;
+    if (recv(s, &probe, 1, MSG_PEEK) <= 0) return 1;
+    *watch = 0; /* An early next command hides a close. */
+    return 0;
+}
+
+/* cmd.exe gives the client pipes, redirection and quoting as if typed at the
+ * server. The command has no console: input is empty and output is piped. */
+int host_exec(Connection *client, const char *cwd, const char *command, char *output)
+{
+    static WCHAR line[COMMAND_MAX + 64];
+    WCHAR shell[MAX_PATH + 16], directory[PATH_CAP], *env;
+    SECURITY_ATTRIBUTES attr = {sizeof(attr), NULL, TRUE};
+    STARTUPINFOW startup = {0};
+    PROCESS_INFORMATION process;
+    HANDLE reader, writer, input, job;
+    ExecOutput out;
+    char chunk[4096];
+    DWORD code = 1;
+    UINT n;
+    size_t used;
+    int started, lost = 0, watch = 1;
+
+    out.text = output;
+    out.length = 0;
+    out.truncated = 0;
+    n = GetSystemDirectoryW(shell, MAX_PATH);
+    if (!n || n >= MAX_PATH || !native_path(cwd, directory)) return failed(output);
+    wcscat(shell, L"\\cmd.exe");
+    wcscpy(line, SHELL_PREFIX);
+    used = wcslen(line);
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, command, -1,
+                             line + used, COMMAND_MAX + 1)) return failed(output);
+    wcscat(line, L"\"");
+
+    if (!CreatePipe(&reader, &writer, &attr, 0)) return failed(output);
+    input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        &attr, OPEN_EXISTING, 0, NULL);
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = input;
+    startup.hStdOutput = startup.hStdError = writer;
+    env = child_environment();
+    /* Start suspended so the job below also holds every program it starts. */
+    started = env && input != INVALID_HANDLE_VALUE &&
+              SetHandleInformation(reader, HANDLE_FLAG_INHERIT, 0) &&
+              CreateProcessW(shell, line, NULL, NULL, TRUE,
+                             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+                             env, directory, &startup, &process);
+    free(env);
+    if (input != INVALID_HANDLE_VALUE) CloseHandle(input);
+    CloseHandle(writer);
+    if (!started) {
+        CloseHandle(reader);
+        return failed(output);
+    }
+    job = CreateJobObjectW(NULL, NULL);
+    if (job && !AssignProcessToJobObject(job, process.hProcess)) {
+        CloseHandle(job);
+        job = NULL;
+    }
+    ResumeThread(process.hThread);
+    CloseHandle(process.hThread);
+
+    for (;;) {
+        DWORD available = 0, count, wait;
+        if (client_lost((SOCKET)client->handle, &watch)) {
+            lost = 1;
+            break;
+        }
+        if (PeekNamedPipe(reader, NULL, 0, NULL, &available, NULL) && available) {
+            if (available > sizeof(chunk)) available = (DWORD)sizeof(chunk);
+            if (!ReadFile(reader, chunk, available, &count, NULL)) break;
+            exec_collect(&out, chunk, count);
+            continue;
+        }
+        wait = WaitForSingleObject(process.hProcess, 10);
+        if (wait == WAIT_TIMEOUT) continue;
+        /* The last write may have arrived while we waited for exit. */
+        if (PeekNamedPipe(reader, NULL, 0, NULL, &available, NULL) && available) continue;
+        if (wait != WAIT_OBJECT_0 || !GetExitCodeProcess(process.hProcess, &code)) code = 1;
+        break;
+    }
+    if (lost) {
+        if (job) TerminateJobObject(job, 1);
+        else TerminateProcess(process.hProcess, 1);
+    }
+    if (job) CloseHandle(job);
+    CloseHandle(process.hProcess);
+    CloseHandle(reader);
+    return lost ? -1 : exec_finish(&out, code);
+}
+
+int host_chdir(const char *cwd, const char *arg, char *path)
+{
+    WCHAR base[PATH_CAP], typed[PATH_CAP], input[PATH_CAP];
+    WCHAR joined[2 * PATH_CAP + 2], full[PATH_CAP];
+    DWORD n, attr, i;
+    if (!native_path(cwd, base) || !native_path(arg, typed)) return 0;
+    n = ExpandEnvironmentStringsW(typed, input, PATH_CAP);
+    if (!n || n > PATH_CAP) return 0;
+    if (input[0] && input[1] == L':') {
+        /* "C:" alone means that drive's root, as it does for the portable cd. */
+        if (input[2] && input[2] != L'\\') return 0;
+        wcscpy(joined, input);
+        if (!input[2]) wcscat(joined, L"\\");
+    } else if (input[0] == L'\\') {
+        if (input[1] == L'\\') return 0; /* UNC and device paths */
+        wmemcpy(joined, base, 2);
+        wcscpy(joined + 2, input);
+    } else {
+        wcscpy(joined, base);
+        if (joined[wcslen(joined) - 1] != L'\\') wcscat(joined, L"\\");
+        wcscat(joined, input);
+    }
+    n = GetFullPathNameW(joined, PATH_CAP, full, NULL);
+    if (n < 3 || n >= PATH_CAP || full[1] != L':' || full[2] != L'\\') return 0;
+    attr = GetFileAttributesW(full);
+    if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) return 0;
+    while (n > 3 && full[n - 1] == L'\\') full[--n] = L'\0';
+    if (full[0] >= L'a' && full[0] <= L'z') full[0] = (WCHAR)(full[0] - L'a' + L'A');
+    for (i = 0; i < n; ++i) {
+        if (full[i] == L'\\') full[i] = L'/';
+    }
+    return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, full, -1,
+                               path, PATH_CAP, NULL, NULL) && valid_line(path);
+}
