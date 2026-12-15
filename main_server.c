@@ -3,6 +3,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#define DEFAULT_BIND "0.0.0.0"
+
 static void serve(Connection *client, const char *password, int encrypt, const char *start)
 {
     Session session;
@@ -31,7 +33,8 @@ static void serve(Connection *client, const char *password, int encrypt, const c
 static void usage(void)
 {
     puts("Usage: asshd [--encrypt] [-p PORT] [--bind IPv4] [--root DIRECTORY]\n"
-         "Defaults: 127.0.0.1:" ASSH_PORT ", start in the current directory.\n"
+         "Defaults: " DEFAULT_BIND ":" ASSH_PORT " (all IPv4 interfaces), start in the current directory.\n"
+         "Use --bind 127.0.0.1 for local connections only.\n"
          "Clients can read and create files. Use --root to limit access to one tree.\n"
          "Password required: enter it at startup or set ASSH_PASSWORD.\n"
          "Use --encrypt on both peers for encrypted AgentSSH. Default: cleartext.");
@@ -39,7 +42,7 @@ static void usage(void)
 
 int main(int argc, char **argv)
 {
-    const char *address = "127.0.0.1", *port = ASSH_PORT, *root = NULL;
+    const char *address = DEFAULT_BIND, *port = ASSH_PORT, *root = NULL;
     const char *password;
     char start[PATH_CAP];
     Connection listener, client;

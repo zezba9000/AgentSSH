@@ -50,7 +50,7 @@ class Smoke(unittest.TestCase):
         (self.remote / "some files").mkdir(parents=True)
         (self.remote / "some files/note.txt").write_bytes(b"one\r\ntwo")
         self.port = free_port()
-        self.server = [DIST / "asshd", "-p", self.port]
+        self.server = [DIST / "asshd", "--bind", HOST, "-p", self.port]
         self.client = [DIST / "assh", "-p", self.port]
 
     def cli(self, *args, code=0, lines="", env=ENV, mode=None):
@@ -107,7 +107,7 @@ class Smoke(unittest.TestCase):
     def session(self, mode, algorithm):
         self.mode = mode
         server = [*self.server, *mode]
-        with background(server, self.remote, "password required"):
+        with background(server, self.remote, f"listening on {HOST}:{self.port} "):
             self.cli("status", env=dict(ENV, ASSH_PASSWORD="wrong"), code=1)
             self.cli("status", mode=[] if mode else ["--encrypt"], code=1)
             self.assertIn(f"encryption={algorithm} ", self.cli("status"))

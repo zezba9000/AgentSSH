@@ -8,8 +8,9 @@ The same command interpreter can run on a host without a POSIX shell.
 **This is not the SSH wire protocol.** `ASSH/1` works between AgentSSH peers,
 not with OpenSSH, PuTTY or `sshd`. Use `--encrypt` on both programs for
 password-based encryption and integrity checking. **The default is cleartext**,
-including the password. Use AgentSSH only on loopback or isolated, trusted
-networks. Never reuse a login password or expose the service to the Internet.
+including the password. **`asshd` listens on all IPv4 interfaces by default.**
+Use `--bind 127.0.0.1` for local use or an isolated, trusted network for
+remote access. Never reuse a login password or expose the service to the Internet.
 
 ## Build and test
 
@@ -32,7 +33,7 @@ The smoke tests also need Python 3. Choose one script for the target CPU:
 ```
 
 Native builds use `cc` and publish `dist/assh` and `dist/asshd`. Run
-`./dist/asshd` in one terminal and `./dist/assh 127.0.0.1` in another.
+`./dist/asshd --bind 127.0.0.1` in one terminal and `./dist/assh 127.0.0.1` in another.
 Use these paths in place of the Windows executables below.
 
 On a different Linux CPU, the scripts default to `x86_64-linux-gnu-gcc`,
@@ -68,8 +69,12 @@ authenticated clients can browse local drives, read files and create new files
 with the server account's permissions. Use `--root` to limit this to one tree.
 
 ```powershell
-.\dist\asshd.exe
+.\dist\asshd.exe --bind 127.0.0.1
 ```
+
+This example limits the server to this computer. For remote access, omit
+`--bind 127.0.0.1` and connect to the server's LAN address. Use `--encrypt`
+on both peers.
 
 In another terminal, connect and enter the same password. The password is
 not displayed as you type. No `--root` or other flag is needed.
@@ -106,8 +111,9 @@ assh  [--encrypt] [-p PORT] --http HTTP_PORT HOST
 
 - `--encrypt` requires the encrypted transport. Set it on both peers or neither.
 - `-p PORT` selects the AgentSSH TCP port on either side (default `2222`).
-  `HOST` is an IPv4 address or hostname. The server binds to `127.0.0.1`
-  unless an explicit local IPv4 address is supplied with `--bind`.
+  `HOST` is an IPv4 address or hostname.
+- `--bind IPv4` selects the server's local address (default `0.0.0.0`, all
+  IPv4 interfaces). Use `--bind 127.0.0.1` for loopback only.
 - `--root DIRECTORY` restricts file commands to that directory and its
   descendants. Use `--root .` for the previous launch-directory-only behavior.
 - `--http HTTP_PORT` runs the client as a local JSON bridge instead of a

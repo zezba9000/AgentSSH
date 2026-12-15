@@ -105,19 +105,20 @@ function Test-InterruptedUpload {
 $server = $api = $null
 try {
     $port = Free-Port
+    $serverArgs = "$mode --bind 127.0.0.1 -p $port"
     [void][IO.Directory]::CreateDirectory($localDir)
     $sub = [IO.Directory]::CreateDirectory((Join-Path $temp 'some files'))
     [IO.File]::WriteAllText((Join-Path $sub.FullName 'note.txt'), "one`r`ntwo")
     foreach ($script:password in @($null, '')) {
-        $server = Start-Child 'asshd.exe' "$mode -p $port" $temp
+        $server = Start-Child 'asshd.exe' $serverArgs $temp
         Check ($server.WaitForExit(5000)) 'server must not listen without a password'
         Check ($server.ExitCode -eq 2 -and $server.StandardError.ReadToEnd().Contains('ASSH_PASSWORD')) 'missing password error'
         Stop-Child $server
         $server = $null
     }
     $script:password = 'smoke-test'
-    $server = Start-Child 'asshd.exe' "$mode -p $port" $temp
-    Check ((Read-Log $server) -match 'password required') 'server defaults'
+    $server = Start-Child 'asshd.exe' $serverArgs $temp
+    Check ((Read-Log $server).Contains("listening on 127.0.0.1:$port ")) 'loopback binding'
     $script:password = $null
     Client 'ls' 1
     $script:password = 'incorrect'
@@ -158,7 +159,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $temp 'limit.txt'), ('x' * 65536))
     [IO.File]::WriteAllText((Join-Path $temp 'large.txt'), ('x' * 65537))
     $script:password = 'smoke-test'
-    $server = Start-Child 'asshd.exe' "$mode -p $port --root `"$temp`""
+    $server = Start-Child 'asshd.exe' "$serverArgs --root `"$temp`""
     Check ((Read-Log $server) -match 'password required') 'server password'
     $script:password = ''
     Client 'status' 1
