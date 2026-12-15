@@ -108,3 +108,20 @@ void net_close(Connection *c)
     closesocket(c->handle);
     crypto_wipe(c, sizeof(*c));
 }
+
+/* At most FD_SETSIZE (64) connections. */
+int net_wait(Connection **connections, int count, int *ready, int milliseconds)
+{
+    struct timeval limit;
+    fd_set readable;
+    int i;
+    FD_ZERO(&readable);
+    for (i = 0; i < count; ++i) FD_SET((SOCKET)connections[i]->handle, &readable);
+    limit.tv_sec = milliseconds / 1000;
+    limit.tv_usec = (milliseconds % 1000) * 1000;
+    if (select(0, &readable, NULL, NULL, milliseconds < 0 ? NULL : &limit) == SOCKET_ERROR)
+        return 0;
+    for (i = 0; i < count; ++i)
+        ready[i] = FD_ISSET((SOCKET)connections[i]->handle, &readable) != 0;
+    return 1;
+}

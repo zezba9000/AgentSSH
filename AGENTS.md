@@ -33,11 +33,19 @@ After login, `ls`, `cd`, and `cat` work without special configuration. Sessions 
 
 This is the main purpose of AgentSSH: after the password login, the client (a person or an agent) runs commands on the server as if they were typed at that computer. The user owns both machines and has authenticated, so the server gives the session the same access as the account running `asshd`. Do not restrict this to an allowlist of programs.
 
-- Any line that is not a portable command runs through `host_exec` in the host's own shell (`/bin/sh -c`, `cmd.exe /C`), starting in the session directory, with combined stdout and stderr returned as the reply. A nonzero exit is an `ERR` reply ending in `[exit N]`.
+- Any line that is not a portable command runs through `host_exec` in the host's own shell (`/bin/sh -c`, `cmd.exe /C`), starting in the session directory. Combined stdout and stderr are sent while the command runs, as `OUT` frames before the final reply. A nonzero exit is an `ERR` reply of `[exit N]`.
 - Portable commands (`help`, `status`, `echo`, `date`, `pwd`, `cd`, `ls`, `cat`, `pull`, `push`) stay built in so they work on every host. `ls`, `cat` and `cd` fall back to the host shell when their argument is not an existing path, and `echo` when its text has shell syntax.
 - `cd` on its own line is the only state kept between commands. There is no terminal, input, or time limit. A client disconnect terminates the running command.
 - `--no-exec` turns host commands off. `--root` implies it, since a host command could leave the tree.
 - Never pass `ASSH_PASSWORD` to a child process.
+
+## Sessions without threads
+
+Old targets have no threads, so do not add any. Concurrency comes from processes and one event loop:
+
+- The server serves each client in its own process through `host_session`: Linux forks, and the Windows listener starts another `asshd.exe` with the internal `--session` option and hands it the socket and password through a private pipe. A port without processes returns 0 and serves one client at a time.
+- The HTTP bridge is a single `select`/`poll` loop (`pump` in `http.c`, `net_wait` in the platform code) over its HTTP clients and up to 16 server sessions, one for each running request.
+- `OUT` frames are not negotiated: a server with `output=stream` in `status` always sends them, so the client and server are updated together. Add new abilities to the `status` line so a client can check before using them, as `pull`/`push` do for `replace,tree`.
 
 ## Encryption
 
@@ -57,7 +65,12 @@ The **client** (not the server) may expose an HTTP server that AI agents can use
 
 When the client receives a command event over HTTP, it must log the command to the console/terminal output exactly as if the user had typed it interactively. This keeps the local user informed of agent-driven activity.
 
-`GET /status` and `POST /command` share the authenticated session. For
+`GET /status`, `POST /command` and `POST /stream` use the bridge's
+authenticated sessions. Requests run at the same time, each on its own
+session, and all start in one shared working directory that a `cd` request
+moves. `POST /command` replies when the command ends, with the newest 64 KiB
+of output. `POST /stream` sends output as NDJSON lines while it runs. An HTTP
+client that disconnects stops its command. For
 `pull` and `push`, HTTP carries only the command and the final status, never
 the file. The client handles its own local file and streams bytes over the
 AgentSSH connection. Keep these requirements:
@@ -79,7 +92,8 @@ AgentSSH connection. Keep these requirements:
 - Entry points are `main_client.c` and `main_server.c`.
 - Keep protocol code separate from platform code (`win32_*.c` / `linux_*.c`).
 - Command execution should go through an abstract interface so the same high-level commands work on Windows and (future) non-POSIX targets.
-- Host commands go through `host_exec` / `host_chdir` in `linux_exec.c` and `win32_exec.c`. Shared output handling (`exec_collect`, `exec_finish`) lives in `commands.c`. A port without a shell can return an error from `host_exec`.
+- Host commands go through `host_exec` / `host_chdir` in `linux_exec.c` and `win32_exec.c`. Shared output handling (`exec_stream`, `exec_finish`) lives in `commands.c`. A port without a shell can return an error from `host_exec`.
+- Transfers live in `transfer.c`. `-f` replaces a regular file and `-r` copies a directory. The client drives a directory copy with one request per file or directory (`push -d`, `pull -l`), so the server stays simple.
 - `asshd` logs authenticated commands and errors, not handshake input, successful replies, command output or file contents. For a failed host command it logs only the `[exit N]` line.
 - Prefer simple, explicit state machines over heavy frameworks.
 
@@ -90,7 +104,7 @@ Client → Server examples (exact wire format TBD):
 - `exec <command>` — run a command on the host and return its output (the prefix is optional)
 - `shell` — interactive shell (if supported on platform)
 - `status` — query agent/server capabilities
-- `pull REMOTE [LOCAL]` and `push LOCAL [REMOTE]` — binary file transfers to new files, respecting the server's `--root`
+- `pull [-f] [-r] REMOTE [LOCAL]` and `push [-f] [-r] LOCAL [REMOTE]` — binary transfers of files and directories, to new files unless `-f` is given, respecting the server's `--root`
 - Future: `capability`, agent-specific verbs
 
 The server must understand these even when the underlying OS is not POSIX.
@@ -100,7 +114,7 @@ The server must understand these even when the underlying OS is not POSIX.
 - Windows x64: `publish_windows_x64.bat test` (MSVC and Windows SDK, PowerShell smoke tests).
 - Linux: `./publish_linux_<target>.sh test` for `x64`, `arm`, `arm64` or `riscv` (RV64). Keep the shared build in `scripts/publish_linux.sh`. Tests require Python 3 and a host able to run the target binaries.
 - Native builds publish the client and server in `dist/`. Linux cross builds use `dist/linux-<architecture>/` and a matching cross compiler. Omit `test` to build only.
-- Keep the required password handshake, default file commands and host command execution covered by both smoke suites.
+- Keep the required password handshake, default file commands, host command execution, streamed output, concurrent sessions and `-f`/`-r` transfers covered by both smoke suites.
 
 ## Coding Guidelines for Agents
 

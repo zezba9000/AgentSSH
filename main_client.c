@@ -19,15 +19,60 @@ void display_reply(int ok, const char *output)
     fflush(stream);
 }
 
+void display_output(void *context, const char *text, size_t length)
+{
+    Display *display = context;
+    size_t i;
+    /* As above: CR, LF and CRLF each become one newline. */
+    for (i = 0; i < length; ++i) {
+        char ch = text[i];
+        int after_carriage = display->carriage;
+        display->carriage = ch == '\r';
+        if (ch == '\n' && after_carriage) continue;
+        if (ch == '\r') ch = '\n';
+        fputc(ch, stdout);
+        display->newline = ch == '\n';
+    }
+    display->written = 1;
+    fflush(stdout);
+}
+
+void display_end(Display *display, int ok, const char *output)
+{
+    if (display->written && !display->newline) {
+        fputc('\n', stdout);
+        fflush(stdout);
+    }
+    /* A command with no output at all still prints its empty reply. */
+    if (!display->written || *output) display_reply(ok, output);
+}
+
+int open_session(Connection *server, const char *host, const char *port,
+                 const char *password, int encrypt)
+{
+    if (!net_connect(server, host, port)) {
+        fprintf(stderr, "Cannot connect to %s:%s.\n", host, port);
+        return 0;
+    }
+    /* Only the handshake is timed. A remote command may run for a long time. */
+    if (net_timeout(server, 10000) && client_handshake(server, password, encrypt) &&
+        net_timeout(server, 0)) return 1;
+    fputs("AgentSSH handshake failed. Check the password and --encrypt on both peers.\n",
+          stderr);
+    net_close(server);
+    return 0;
+}
+
 static int run(Connection *server, const char *command)
 {
     static char output[OUTPUT_MAX + 1];
-    int ok = request(server, command, output);
+    Display display = {0, 0, 0};
+    int ok = request(server, command, output, display_output, &display);
     if (ok < 0) {
-        fputs("Lost connection or invalid AgentSSH reply.\n", stderr);
+        display_end(&display, 0, "Lost connection or invalid AgentSSH reply.");
         return 1;
     }
-    display_reply(ok, output);
+    display_end(&display, ok, output);
     return ok ? 0 : 2;
 }
 
@@ -88,7 +133,8 @@ static void usage(void)
     puts("Usage: assh HOST [--encrypt] [-p PORT] [COMMAND [ARG ...]]\n"
          "       assh HOST [--encrypt] [-p PORT] --http HTTP_PORT\n"
          "HOST comes first. Options follow it, then the command.\n"
-         "Files: pull REMOTE [LOCAL] or push LOCAL [REMOTE] (new files only).\n"
+         "Files: pull [-f] [-r] REMOTE [LOCAL] or push [-f] [-r] LOCAL [REMOTE].\n"
+         "       -f replaces existing files, -r copies a directory.\n"
          "Default port " ASSH_PORT ". Omit COMMAND to enter the portable shell.\n"
          "Password required: enter it when prompted or set ASSH_PASSWORD.\n"
          "Use --encrypt on both peers for encrypted AgentSSH. Default: cleartext.");
@@ -140,24 +186,14 @@ int main(int argc, char **argv)
     password = read_password("AgentSSH password: ");
     if (!password) return 1;
     if (!net_init()) return 1;
-    if (!net_connect(&server, host, port)) {
-        fprintf(stderr, "Cannot connect to %s:%s.\n", host, port);
-        net_cleanup();
-        return 1;
+    if (http_port) {
+        /* The bridge opens its own sessions, one for each running request. */
+        result = http_serve(host, port, password, encrypt, http_port);
+    } else if (open_session(&server, host, port, password, encrypt)) {
+        if (!*command || !strcmp(command, "shell")) result = interactive(&server);
+        else result = run(&server, command);
+        net_close(&server);
     }
-    /* Only the handshake is timed. A remote command may run for a long time. */
-    if (!net_timeout(&server, 10000) || !client_handshake(&server, password, encrypt) ||
-        !net_timeout(&server, 0)) {
-        fputs("AgentSSH handshake failed. Check the password and --encrypt on both peers.\n",
-              stderr);
-    } else if (http_port) {
-        result = http_serve(&server, http_port);
-    } else if (!*command || !strcmp(command, "shell")) {
-        result = interactive(&server);
-    } else {
-        result = run(&server, command);
-    }
-    net_close(&server);
     net_cleanup();
     return result;
 }

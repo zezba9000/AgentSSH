@@ -107,7 +107,7 @@ int fs_resolve(const char *cwd, const char *arg, char *path)
     return 1;
 }
 
-enum Lookup { EXISTING_FILE, EXISTING_DIR, NEW_FILE };
+enum Lookup { EXISTING_FILE, EXISTING_DIR, NEW_FILE, ANY_FILE };
 
 /* Walk every component, rejecting junctions and other reparse points.
  * The exported tree must be trusted not to change during lookup. */
@@ -140,10 +140,12 @@ static int lookup(const char *path, WCHAR *name, enum Lookup kind)
         wcscpy(name + used, part);
         used += n;
         attr = GetFileAttributesW(name);
-        if (!end && kind == NEW_FILE)
-            return attr == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
+        if (!end && (kind == NEW_FILE || kind == ANY_FILE) &&
+            attr == INVALID_FILE_ATTRIBUTES) return GetLastError() == ERROR_FILE_NOT_FOUND;
+        if (!end && kind == NEW_FILE) return 0;
         if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_REPARSE_POINT))
             return 0;
+        if (!end && kind == ANY_FILE) return !(attr & FILE_ATTRIBUTE_DIRECTORY);
         if (!end) return !!(attr & FILE_ATTRIBUTE_DIRECTORY) == (kind == EXISTING_DIR);
         if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) return 0;
         part = end + 1;
@@ -223,14 +225,23 @@ int fs_cat(const char *path, char *output)
     return 1;
 }
 
+int fs_mkdir(const char *path)
+{
+    WCHAR name[NATIVE_CAP];
+    if (lookup(path, name, NEW_FILE)) return CreateDirectoryW(name, NULL) != 0;
+    return lookup(path, name, EXISTING_DIR);
+}
+
 struct TransferFile {
     HANDLE handle;
+    int replace;
     WCHAR target[NATIVE_CAP];
     WCHAR staging[NATIVE_CAP + 32];
 };
 
 /* Stage next to the destination so publication is a same-volume rename.
- * CREATE_NEW and a non-replacing rename protect both names from races. */
+ * CREATE_NEW and, unless replacing, a non-replacing rename protect both
+ * names from races. */
 static HANDLE create_staging(TransferFile *file)
 {
     static const WCHAR hex[] = L"0123456789abcdef";
@@ -251,11 +262,14 @@ static HANDLE create_staging(TransferFile *file)
                        FILE_ATTRIBUTE_NORMAL, NULL);
 }
 
-TransferFile *fs_open_transfer(const char *path, int writing)
+TransferFile *fs_open_transfer(const char *path, int mode)
 {
     TransferFile *file = calloc(1, sizeof(*file));
+    int writing = mode != TRANSFER_READ;
     if (!file) return NULL;
-    if (!lookup(path, file->target, writing ? NEW_FILE : EXISTING_FILE)) {
+    file->replace = mode == TRANSFER_REPLACE;
+    if (!lookup(path, file->target, !writing ? EXISTING_FILE :
+                                    file->replace ? ANY_FILE : NEW_FILE)) {
         free(file);
         return NULL;
     }
@@ -296,7 +310,9 @@ int fs_finish(TransferFile *file, int commit)
     if (writing && commit && !FlushFileBuffers(file->handle)) ok = 0;
     if (!CloseHandle(file->handle)) ok = 0;
     if (writing) {
-        if (commit && ok && !MoveFileW(file->staging, file->target)) ok = 0;
+        if (commit && ok && !MoveFileExW(file->staging, file->target,
+                                         file->replace ? MOVEFILE_REPLACE_EXISTING : 0))
+            ok = 0;
         if (!commit || !ok) DeleteFileW(file->staging);
     }
     free(file);

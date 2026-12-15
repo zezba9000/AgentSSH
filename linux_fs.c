@@ -178,9 +178,23 @@ int fs_cat(const char *path, char *output)
     return 1;
 }
 
+int fs_mkdir(const char *path)
+{
+    const char *name;
+    struct stat st;
+    int parent = walk(path, &name), ok;
+    if (parent < 0) return fs_directory(path); /* the root itself */
+    ok = !mkdirat(parent, name, 0777) ||
+         (errno == EEXIST && !fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW) &&
+          S_ISDIR(st.st_mode));
+    close(parent);
+    return ok;
+}
+
 struct TransferFile {
     FILE *stream;
     int parent;
+    int replace;
     char target[PATH_CAP];
     char staging[32];
 };
@@ -191,16 +205,25 @@ static FILE *create_staging(TransferFile *file, const char *path)
     struct stat st;
     unsigned long long id;
     FILE *stream;
-    int fd;
+    int fd, existing;
     file->parent = walk(path, &name);
     if (file->parent < 0) return NULL;
-    if (!fstatat(file->parent, name, &st, AT_SYMLINK_NOFOLLOW) || errno != ENOENT)
-        return NULL;
+    /* Only a regular file may be replaced, never a directory or a link. */
+    existing = !fstatat(file->parent, name, &st, AT_SYMLINK_NOFOLLOW);
+    if (existing) {
+        if (!file->replace || !S_ISREG(st.st_mode)) return NULL;
+    } else if (errno != ENOENT) return NULL;
     if (!random_bytes((uint8_t *)&id, sizeof(id))) return NULL;
     strcpy(file->target, name);
     snprintf(file->staging, sizeof(file->staging), ".assh-%016llx.part", id);
     fd = openat(file->parent, file->staging, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (fd < 0) return NULL;
+    /* A replaced file keeps its permissions, so a script stays executable. */
+    if (existing && fchmod(fd, st.st_mode & 07777)) {
+        close(fd);
+        unlinkat(file->parent, file->staging, 0);
+        return NULL;
+    }
     stream = fdopen(fd, "wb");
     if (!stream) {
         close(fd);
@@ -209,12 +232,13 @@ static FILE *create_staging(TransferFile *file, const char *path)
     return stream;
 }
 
-TransferFile *fs_open_transfer(const char *path, int writing)
+TransferFile *fs_open_transfer(const char *path, int mode)
 {
     TransferFile *file = malloc(sizeof(*file));
     if (!file) return NULL;
     file->parent = -1;
-    file->stream = writing ? create_staging(file, path) : open_regular(path);
+    file->replace = mode == TRANSFER_REPLACE;
+    file->stream = mode == TRANSFER_READ ? open_regular(path) : create_staging(file, path);
     if (!file->stream) {
         if (file->parent >= 0) close(file->parent);
         free(file);
@@ -240,9 +264,12 @@ int fs_finish(TransferFile *file, int commit)
     if (dir >= 0 && commit && (fflush(file->stream) || fsync(fileno(file->stream)))) ok = 0;
     if (fclose(file->stream)) ok = 0;
     if (dir >= 0) {
-        /* Refuse even a destination created after the initial existence check. */
-        if (commit && ok && renameat2(dir, file->staging, dir, file->target,
-                                     RENAME_NOREPLACE)) ok = 0;
+        /* Unless replacing, refuse even a destination created after the
+         * initial existence check. */
+        if (commit && ok &&
+            (file->replace ? renameat(dir, file->staging, dir, file->target)
+                           : renameat2(dir, file->staging, dir, file->target,
+                                       RENAME_NOREPLACE))) ok = 0;
         if (!commit || !ok) unlinkat(dir, file->staging, 0);
         close(dir);
     }

@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <windows.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -11,6 +12,9 @@
  * Select UTF-8 first so its output is valid reply text, then clear the error
  * level so only the client's command decides the exit status. */
 #define SHELL_PREFIX L"cmd.exe /D /S /C \"chcp 65001>nul 2>&1&ver>nul&"
+
+/* Set in a session process that host_session placed in the listener's job. */
+static int in_session_job;
 
 static int failed(char *output)
 {
@@ -72,22 +76,23 @@ static int client_lost(SOCKET s, int *watch)
  * server. The command has no console: input is empty and output is piped. */
 int host_exec(Connection *client, const char *cwd, const char *command, char *output)
 {
-    static WCHAR line[COMMAND_MAX + 64];
+    static WCHAR line[COMMAND_MAX + 64], again[COMMAND_MAX + 64];
+    static ExecStream out;
     WCHAR shell[MAX_PATH + 16], directory[PATH_CAP], *env;
     SECURITY_ATTRIBUTES attr = {sizeof(attr), NULL, TRUE};
     STARTUPINFOW startup = {0};
     PROCESS_INFORMATION process;
     HANDLE reader, writer, input, job;
-    ExecOutput out;
-    char chunk[4096];
+    char chunk[EXEC_CHUNK];
     DWORD code = 1;
+    DWORD flags = CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED;
     UINT n;
     size_t used;
     int started, lost = 0, watch = 1;
 
-    out.text = output;
-    out.length = 0;
-    out.truncated = 0;
+    out.client = client;
+    out.held = 0;
+    out.failed = 0;
     n = GetSystemDirectoryW(shell, MAX_PATH);
     if (!n || n >= MAX_PATH || !native_path(cwd, directory)) return failed(output);
     wcscat(shell, L"\\cmd.exe");
@@ -96,6 +101,7 @@ int host_exec(Connection *client, const char *cwd, const char *command, char *ou
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, command, -1,
                              line + used, COMMAND_MAX + 1)) return failed(output);
     wcscat(line, L"\"");
+    wcscpy(again, line); /* CreateProcessW may change its command line. */
 
     if (!CreatePipe(&reader, &writer, &attr, 0)) return failed(output);
     input = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
@@ -105,12 +111,18 @@ int host_exec(Connection *client, const char *cwd, const char *command, char *ou
     startup.hStdInput = input;
     startup.hStdOutput = startup.hStdError = writer;
     env = child_environment();
-    /* Start suspended so the job below also holds every program it starts. */
+    /* Start suspended so the job below also holds every program it starts.
+     * A session process belongs to the listener's job, which ends with the
+     * server. Leave that job so a background program outlives it as before,
+     * unless an outer job forbids leaving. */
     started = env && input != INVALID_HANDLE_VALUE &&
               SetHandleInformation(reader, HANDLE_FLAG_INHERIT, 0) &&
-              CreateProcessW(shell, line, NULL, NULL, TRUE,
-                             CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
-                             env, directory, &startup, &process);
+              ((in_session_job &&
+                CreateProcessW(shell, line, NULL, NULL, TRUE,
+                               flags | CREATE_BREAKAWAY_FROM_JOB, env, directory,
+                               &startup, &process)) ||
+               CreateProcessW(shell, again, NULL, NULL, TRUE, flags, env, directory,
+                              &startup, &process));
     free(env);
     if (input != INVALID_HANDLE_VALUE) CloseHandle(input);
     CloseHandle(writer);
@@ -128,14 +140,14 @@ int host_exec(Connection *client, const char *cwd, const char *command, char *ou
 
     for (;;) {
         DWORD available = 0, count, wait;
-        if (client_lost((SOCKET)client->handle, &watch)) {
+        if (out.failed || client_lost((SOCKET)client->handle, &watch)) {
             lost = 1;
             break;
         }
         if (PeekNamedPipe(reader, NULL, 0, NULL, &available, NULL) && available) {
             if (available > sizeof(chunk)) available = (DWORD)sizeof(chunk);
             if (!ReadFile(reader, chunk, available, &count, NULL)) break;
-            exec_collect(&out, chunk, count);
+            exec_stream(&out, chunk, count);
             continue;
         }
         wait = WaitForSingleObject(process.hProcess, 10);
@@ -152,7 +164,106 @@ int host_exec(Connection *client, const char *cwd, const char *command, char *ou
     if (job) CloseHandle(job);
     CloseHandle(process.hProcess);
     CloseHandle(reader);
-    return lost ? -1 : exec_finish(&out, code);
+    return lost ? -1 : exec_finish(&out, code, output);
+}
+
+/* What the listener passes to a new session process through a pipe. */
+typedef struct {
+    WSAPROTOCOL_INFOW socket;
+    HANDLE ready;
+    char password[COMMAND_MAX + 1];
+} SessionStart;
+
+/* Windows has no fork, so the listener starts asshd again with the same
+ * arguments plus --session and shares the accepted socket with it. */
+int host_session(Connection *listener, Connection *client, const char *password)
+{
+    static HANDLE job;
+    static SessionStart start;
+    SECURITY_ATTRIBUTES attr = {sizeof(attr), NULL, TRUE};
+    STARTUPINFOW startup = {0};
+    PROCESS_INFORMATION process;
+    WCHAR program[PATH_CAP], *line;
+    const WCHAR *typed = GetCommandLineW();
+    HANDLE reader, writer, waits[2];
+    size_t capacity = wcslen(typed) + 48;
+    DWORD n;
+    int ok = 0;
+    (void)listener;
+    if (!job) {
+        /* Sessions end when the listener does, however it is stopped. */
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {0};
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        job = CreateJobObjectW(NULL, NULL);
+        if (job) SetInformationJobObject(job, JobObjectExtendedLimitInformation,
+                                         &limits, sizeof(limits));
+    }
+    n = GetModuleFileNameW(NULL, program, PATH_CAP);
+    if (!n || n >= PATH_CAP) return 0;
+    start.ready = CreateEventW(&attr, TRUE, FALSE, NULL);
+    if (!start.ready) return 0;
+    line = malloc(capacity * sizeof(WCHAR));
+    if (!line || !CreatePipe(&reader, &writer, &attr, sizeof(start))) {
+        free(line);
+        CloseHandle(start.ready);
+        return 0;
+    }
+    swprintf(line, capacity, L"%ls --session %llu", typed,
+             (unsigned long long)(uintptr_t)reader);
+    startup.cb = sizeof(startup);
+    /* The child inherits only the pipe's read end, the event and the
+     * standard handles. Sockets and the write end are not inheritable. */
+    if (SetHandleInformation(writer, HANDLE_FLAG_INHERIT, 0) &&
+        CreateProcessW(program, line, NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL,
+                       &startup, &process)) {
+        if (job) AssignProcessToJobObject(job, process.hProcess);
+        ResumeThread(process.hThread);
+        strcpy(start.password, password);
+        ok = !WSADuplicateSocketW((SOCKET)client->handle, process.dwProcessId,
+                                  &start.socket) &&
+             WriteFile(writer, &start, sizeof(start), &n, NULL) && n == sizeof(start);
+        /* Keep our socket until the child has opened its own. */
+        waits[0] = start.ready;
+        waits[1] = process.hProcess;
+        if (ok) ok = WaitForMultipleObjects(2, waits, FALSE, 10000) == WAIT_OBJECT_0;
+        if (!ok) TerminateProcess(process.hProcess, 1);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+    CloseHandle(start.ready);
+    SecureZeroMemory(&start, sizeof(start));
+    CloseHandle(reader);
+    CloseHandle(writer);
+    free(line);
+    return ok;
+}
+
+int host_adopt(const char *handle, Connection *client, char *password)
+{
+    static SessionStart start;
+    HANDLE reader = (HANDLE)(uintptr_t)strtoull(handle, NULL, 10);
+    DWORD n = 0, used = 0;
+    SOCKET s;
+    while (used < sizeof(start) &&
+           ReadFile(reader, (char *)&start + used, (DWORD)sizeof(start) - used, &n, NULL) && n)
+        used += n;
+    CloseHandle(reader);
+    if (used != sizeof(start)) return 0;
+    s = WSASocketW(FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO, FROM_PROTOCOL_INFO,
+                   &start.socket, 0, WSA_FLAG_OVERLAPPED);
+    if (s == INVALID_SOCKET || !SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0))
+        return 0;
+    client->handle = s;
+    client->start = client->end = 0;
+    client->encrypted = 0;
+    start.password[COMMAND_MAX] = '\0';
+    strcpy(password, start.password);
+    SetEvent(start.ready);
+    CloseHandle(start.ready);
+    SecureZeroMemory(&start, sizeof(start));
+    in_session_job = 1;
+    return valid_line(password);
 }
 
 int host_chdir(const char *cwd, const char *arg, char *path)

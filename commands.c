@@ -15,59 +15,49 @@ static const char help[] =
     "cd [PATH]        Change the session directory (.. for parent, / for root)\n"
     "ls [PATH]        List a directory\n"
     "cat PATH         Read a UTF-8 text file\n"
-    "pull REMOTE [LOCAL]  Download to a new file on the client\n"
-    "push LOCAL [REMOTE]  Upload to a new file on the server\n"
-    "Quote paths with spaces for pull and push.\n"
+    "pull [-f] [-r] REMOTE [LOCAL]  Download a file, or a directory with -r\n"
+    "push [-f] [-r] LOCAL [REMOTE]  Upload a file, or a directory with -r\n"
+    "Transfers make new files unless -f allows replacing. Quote paths with spaces.\n"
     "With exec=on in status, anything else runs in the server's own shell,\n"
     "starting in the session directory, e.g. gcc --version or git status.";
 
 /* Characters that give echo text a meaning in /bin/sh or cmd.exe. */
 #define SHELL_SYNTAX "$`\"'\\|&;<>()*?[]{}~#!%^"
 
-#define EXEC_NOTE "[earlier output truncated]\n"
-/* Leave room for the note above and the exit status line. */
-#define EXEC_CAP (OUTPUT_MAX - 64)
-
-void exec_collect(ExecOutput *out, const char *data, size_t length)
+static void send_text(ExecStream *out, size_t n)
 {
-    if (length > EXEC_CAP) {
-        data += length - EXEC_CAP;
-        length = EXEC_CAP;
-    }
-    if (out->length + length > EXEC_CAP) {
-        /* Build errors come last, so drop the oldest text a quarter at a time. */
-        size_t drop = out->length + length - EXEC_CAP;
-        if (drop < EXEC_CAP / 4) drop = EXEC_CAP / 4;
-        if (drop > out->length) drop = out->length;
-        memmove(out->text, out->text + drop, out->length - drop);
-        out->length -= drop;
-        out->truncated = 1;
-    }
-    memcpy(out->text + out->length, data, length);
-    out->length += length;
+    if (!n || out->failed) return;
+    make_text(out->text, &n);
+    if (!send_output(out->client, out->text, n)) out->failed = 1;
 }
 
-int exec_finish(ExecOutput *out, unsigned long status)
+void exec_stream(ExecStream *out, const char *data, size_t length)
 {
-    char *text = out->text;
-    size_t n = out->length;
-    make_text(text, &n);
-    while (n && (text[n - 1] == '\n' || text[n - 1] == '\r')) --n;
-    if (out->truncated) {
-        size_t note = sizeof(EXEC_NOTE) - 1;
-        /* Start at a whole line. */
-        char *line = memchr(text, '\n', n);
-        if (line && (size_t)(line + 1 - text) < n) {
-            n -= (size_t)(line + 1 - text);
-            memmove(text, line + 1, n);
+    char held[3];
+    size_t n = out->held + length, keep = 0, i;
+    memcpy(out->text + out->held, data, length);
+    /* Find a character at the end whose last bytes have not arrived yet. */
+    for (i = 1; i <= 3 && i <= n; ++i) {
+        unsigned int ch = (unsigned char)out->text[n - i];
+        if (ch < 0x80) break;
+        if (ch >= 0xc0) {
+            if (i < (ch >= 0xf0 ? 4u : ch >= 0xe0 ? 3u : 2u)) keep = i;
+            break;
         }
-        memmove(text + note, text, n);
-        memcpy(text, EXEC_NOTE, note);
-        n += note;
     }
-    text[n] = '\0';
+    memcpy(held, out->text + n - keep, keep);
+    send_text(out, n - keep);
+    memcpy(out->text, held, keep);
+    out->held = keep;
+}
+
+int exec_finish(ExecStream *out, unsigned long status, char *output)
+{
+    send_text(out, out->held);
+    output[0] = '\0';
+    if (out->failed) return -1;
     if (!status) return 1;
-    snprintf(text + n, 48, "%s[exit %lu]", n ? "\n" : "", status);
+    snprintf(output, 48, "[exit %lu]", status);
     return 0;
 }
 
@@ -144,7 +134,8 @@ int execute(Connection *client, Session *session, const char *command, char *out
     } else if (!strcmp(verb, "status") && !*arg) {
         strcpy(output, ASSH_VERSION " shell=portable encryption=");
         strcat(output, session->encrypted ? ENC_NAME : "none");
-        strcat(output, " files=read-create transfers=pull,push exec=");
+        strcat(output, " files=read-write transfers=pull,push,replace,tree"
+                       " output=stream exec=");
         strcat(output, shell ? "on" : "off");
         return 1;
     } else if (!strcmp(verb, "shell") && !*arg) {

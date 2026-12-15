@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -23,15 +24,17 @@ static int failed(char *output)
  * server. The command has no terminal: input is empty and output is piped. */
 int host_exec(Connection *client, const char *cwd, const char *command, char *output)
 {
-    ExecOutput out;
+    ExecStream out;
     struct pollfd fds[2];
-    char chunk[4096];
+    char chunk[EXEC_CHUNK];
     int pipefd[2], status = 0, lost = 0, reaped = 0;
     pid_t child;
 
-    out.text = output;
-    out.length = 0;
-    out.truncated = 0;
+    out.client = client;
+    out.held = 0;
+    out.failed = 0;
+    /* The listener ignores SIGCHLD. waitpid below needs the default. */
+    signal(SIGCHLD, SIG_DFL);
     if (pipe2(pipefd, O_CLOEXEC)) return failed(output);
     child = fork();
     if (child < 0) {
@@ -78,8 +81,10 @@ int host_exec(Connection *client, const char *cwd, const char *command, char *ou
         }
         if (fds[0].fd >= 0 && fds[0].revents) {
             n = read(fds[0].fd, chunk, sizeof(chunk));
-            if (n > 0) exec_collect(&out, chunk, (size_t)n);
-            else if (n == 0 || errno != EINTR) fds[0].fd = -1;
+            if (n > 0) {
+                exec_stream(&out, chunk, (size_t)n);
+                if (out.failed) lost = 1;
+            } else if (n == 0 || errno != EINTR) fds[0].fd = -1;
         }
         if (fds[0].fd < 0 && !lost) {
             pid_t done = waitpid(child, &status, WNOHANG);
@@ -95,7 +100,34 @@ int host_exec(Connection *client, const char *cwd, const char *command, char *ou
         return -1;
     }
     return exec_finish(&out, WIFEXITED(status) ? (unsigned long)WEXITSTATUS(status)
-                                               : 128UL + (unsigned long)WTERMSIG(status));
+                                               : 128UL + (unsigned long)WTERMSIG(status),
+                       output);
+}
+
+/* Like sshd, fork for each client. The child serves it and exits. */
+int host_session(Connection *listener, Connection *client, const char *password)
+{
+    pid_t child;
+    (void)client;
+    (void)password;
+    /* Nobody waits for a finished session, so let the kernel reap it. */
+    signal(SIGCHLD, SIG_IGN);
+    child = fork();
+    if (child < 0) return 0;
+    if (child) return 1;
+    close((int)listener->handle);
+    /* Sessions end when the listener does. */
+    prctl(PR_SET_PDEATHSIG, SIGTERM);
+    return 2;
+}
+
+/* Only the Windows listener starts a separate session program. */
+int host_adopt(const char *handle, Connection *client, char *password)
+{
+    (void)handle;
+    (void)client;
+    (void)password;
+    return 0;
 }
 
 int host_chdir(const char *cwd, const char *arg, char *path)

@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <netdb.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -108,4 +109,24 @@ void net_close(Connection *c)
 {
     close((int)c->handle);
     crypto_wipe(c, sizeof(*c));
+}
+
+/* At most 64 connections. */
+int net_wait(Connection **connections, int count, int *ready, int milliseconds)
+{
+    struct pollfd fds[64];
+    int i, n;
+    if (count > 64) return 0;
+    for (i = 0; i < count; ++i) {
+        fds[i].fd = (int)connections[i]->handle;
+        fds[i].events = POLLIN;
+        fds[i].revents = 0;
+    }
+    do {
+        n = poll(fds, (nfds_t)count, milliseconds);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) return 0;
+    /* POLLHUP and POLLERR also mean a read will not block. */
+    for (i = 0; i < count; ++i) ready[i] = fds[i].revents != 0;
+    return 1;
 }

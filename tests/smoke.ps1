@@ -77,6 +77,46 @@ function Post($body, $expected = 200) {
     }
 }
 
+function PostError($body, $expected) {
+    try {
+        [void](Invoke-RestMethod "$url/command" -Method Post -ContentType 'application/json' `
+            -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 5)
+    } catch {
+        if ([int]$_.Exception.Response.StatusCode -eq $expected) {
+            return ($_.ErrorDetails.Message | ConvertFrom-Json).output
+        }
+    }
+    throw "Failed: HTTP $expected for $body"
+}
+
+function Wait-Until($condition, $label) {
+    for ($i = 0; $i -lt 100; $i++) {
+        if (& $condition) { return }
+        Start-Sleep -Milliseconds 50
+    }
+    throw "Failed: $label"
+}
+
+# POST /stream answers with one JSON line per HTTP chunk while the command runs.
+function Open-Stream($command) {
+    $body = [Text.Encoding]::UTF8.GetBytes((@{command=$command} | ConvertTo-Json -Compress))
+    $head = [Text.Encoding]::ASCII.GetBytes("POST /stream HTTP/1.1`r`nHost: 127.0.0.1:$httpPort`r`n" +
+        "Content-Type: application/json`r`nContent-Length: $($body.Length)`r`n`r`n")
+    $tcp = [Net.Sockets.TcpClient]::new('127.0.0.1', $httpPort)
+    $stream = $tcp.GetStream()
+    $stream.Write($head, 0, $head.Length)
+    $stream.Write($body, 0, $body.Length)
+    @{ tcp = $tcp; reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8) }
+}
+
+function Read-Event($events) {
+    for (;;) {
+        $line = $events.reader.ReadLineAsync()
+        Check ($line.Wait(10000) -and $null -ne $line.Result) 'waiting for a stream event'
+        if ($line.Result.StartsWith('{')) { return $line.Result | ConvertFrom-Json }
+    }
+}
+
 function Test-InterruptedUpload {
     # Send one complete chunk and part of another, then close before EOF.
     $tcp = [Net.Sockets.TcpClient]::new('127.0.0.1', $port)
@@ -96,13 +136,13 @@ function Test-InterruptedUpload {
         $data = [byte[]](0, 3, 1, 0, 255, 0, 2, 42)
         $stream.Write($data, 0, $data.Length)
     } finally { $tcp.Dispose() }
-    # A subsequent request only succeeds once the single-session server has cleaned up.
     Check ((Client 'pwd') -eq '/') 'server ready after interrupted upload'
+    # The interrupted session is its own process and cleans up as it ends.
+    Wait-Until { ![IO.Directory]::GetFiles($temp, '*.part').Length } 'no abandoned server staging files'
     Check (![IO.File]::Exists((Join-Path $temp 'interrupted.bin'))) 'no incomplete upload'
-    Check (![IO.Directory]::GetFiles($temp, '*.part').Length) 'no abandoned server staging files'
 }
 
-$server = $api = $null
+$server = $api = $slow = $events = $null
 try {
     $port = Free-Port
     $serverArgs = "$mode --bind 127.0.0.1 -p $port"
@@ -132,7 +172,7 @@ try {
     Client 'ls' 1
     $script:password = 'smoke-test'
     Client 'status' 1 -clientMode $otherMode
-    Check ((Client 'status') -match "encryption=$algorithm files=read-create transfers=pull,push exec=on") 'transport and file access'
+    Check ((Client 'status') -match "encryption=$algorithm files=read-write transfers=pull,push,replace,tree output=stream exec=on") 'transport and file access'
     # Anything that is not a portable command runs in cmd.exe on the server.
     Check ((Client 'echo %CD%') -eq $temp) 'host shell starts in the session directory'
     Check ((Client 'if defined ASSH_PASSWORD (echo leaked) else (echo clean)') -ceq 'clean') 'host shell has no password'
@@ -157,14 +197,53 @@ try {
     Check ((Client 'exec echo Hello world') -ceq 'Hello world') 'portable exec'
     $long = 'a' * 4091
     Check ((Client "echo $long") -ceq $long) 'maximum command across record boundary'
+    # The CLI prints output as it arrives, so nothing is cut at 64 KiB.
+    $all = Client 'for /L %i in (1,1,12000) do @echo %i'
+    Check ($all.StartsWith("1`r`n2`r`n") -and $all.EndsWith("`r`n11999`r`n12000")) 'complete streamed output'
+    # Each session has its own process: a second client works while the first waits.
+    $slowCommand = 'echo first& ping -n 4 127.0.0.1 >nul& echo second'
+    $slow = Start-Child 'assh.exe' "127.0.0.1 $mode -p $port `"$slowCommand`"" $localDir
+    Check ((Read-Log $slow) -ceq 'first') 'output arrives while the command runs'
+    Check ((Client 'echo fast') -ceq 'fast') 'second session during a running command'
+    Check (!$slow.HasExited) 'first session still running'
+    Check ((Read-Log $slow) -ceq 'second') 'rest of the streamed output'
+    Check ($slow.WaitForExit(5000) -and $slow.ExitCode -eq 0) 'streamed command exit status'
     $httpPort = Free-Port
     $url = "http://127.0.0.1:$httpPort"
     $api = Start-Child 'assh.exe' "127.0.0.1 -p $port $mode --http $httpPort"
     Check ((Read-Log $api).Contains($url)) 'navigation HTTP startup'
+    # The bridge prints every command and its output. Drain them so a long reply cannot fill the pipe.
+    $apiLog = $api.StandardOutput.ReadToEndAsync()
+    $apiErrors = $api.StandardError.ReadToEndAsync()
     Check ((Post '{"command":"cd ../"}') -eq $parent) 'HTTP parent directory'
     Check ((Post (@{command="cd $otherDrive"} | ConvertTo-Json)) -eq $otherDrive.Replace('\', '/')) 'HTTP drive root'
     Check ((Post (@{command="cd $start"} | ConvertTo-Json)) -eq $start) 'HTTP return to starting drive'
     Check ((Post '{"command":"cat some files\\note.txt"}') -ceq "one`r`ntwo") 'HTTP relative path'
+    Check ((PostError '{"command":"echo partial& exit 3"}' 422) -ceq "partial`n[exit 3]") 'HTTP host command error'
+    $big = Post '{"command":"for /L %i in (1,1,12000) do @echo %i"}'
+    Check ($big.StartsWith("[earlier output truncated]`n") -and $big.EndsWith("`r`n12000") -and
+        $big.Length -le 65536) 'HTTP reply keeps the newest 64 KiB'
+    # A streamed request reports output before the command ends. Meanwhile
+    # another request runs on its own session, in the shared directory.
+    Check ((Post '{"command":"cd some files"}') -eq "$start/some files") 'HTTP shared directory'
+    $events = Open-Stream $slowCommand
+    $event = Read-Event $events
+    Check ($event.output -ceq "first`r`n" -and $null -eq $event.ok) 'HTTP stream output while running'
+    Check ((Post '{"command":"pwd"}') -eq "$start/some files") 'HTTP request during a running one'
+    Check ((Post '{"command":"cd .."}') -eq $start) 'HTTP cd during a running request'
+    Check ((Read-Event $events).output -ceq "second`r`n") 'HTTP stream continues'
+    $event = Read-Event $events
+    Check ($event.ok -eq $true -and $event.output -eq '') 'HTTP stream result'
+    $events.tcp.Dispose()
+    Check ((Post '{"command":"pwd"}') -eq $start) 'HTTP directory after a concurrent cd'
+    # An HTTP client that leaves stops its command.
+    $events = Open-Stream 'echo assh-cancel-test& ping -n 60 127.0.0.1 >nul'
+    Check ((Read-Event $events).output -match 'assh-cancel-test') 'HTTP stream to cancel'
+    $events.tcp.Dispose()
+    $events = $null
+    Wait-Until { !(Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" |
+        Where-Object CommandLine -like '*assh-cancel-test*') } 'leaving HTTP client stops its command'
+    Check ((Post '{"command":"echo after cancel"}') -ceq 'after cancel') 'HTTP after a cancelled request'
     Stop-Child $api
     $api = $null
     Stop-Child $server
@@ -217,6 +296,32 @@ try {
     Client 'pull empty.bin "input file.bin"' 2
     Check ((Get-FileHash -LiteralPath $source).Hash -eq $hash) 'refuse local overwrite'
     Check ((Get-Item -LiteralPath (Join-Path $temp 'empty.bin')).Length -eq 0) 'refuse remote overwrite'
+    # -f replaces an existing file on the receiving side, never a directory.
+    Check ((Client 'push -f "input file.bin" empty.bin') -eq 'Pushed 196613 bytes.') 'push -f'
+    Check ((Get-FileHash -LiteralPath (Join-Path $temp 'empty.bin')).Hash -eq $hash) 'replaced remote file'
+    Check ((Client 'pull -f "some files/note.txt" copy.bin') -eq 'Pulled 8 bytes.') 'pull -f'
+    Check ([IO.File]::ReadAllText((Join-Path $localDir 'copy.bin')) -ceq "one`r`ntwo") 'replaced local file'
+    Client 'push -f "input file.bin" "some files"' 2
+    Client 'push -x empty.bin other.bin' 2
+    Check (![IO.File]::Exists((Join-Path $temp 'other.bin'))) 'unknown transfer option'
+    # -r copies a directory with its subdirectories, including empty ones.
+    $tree = [IO.Directory]::CreateDirectory((Join-Path $localDir 'tree'))
+    [void]$tree.CreateSubdirectory('sub dir')
+    [void]$tree.CreateSubdirectory('empty')
+    [IO.File]::WriteAllText((Join-Path $tree.FullName 'a.txt'), 'alpha')
+    [IO.File]::Copy($source, (Join-Path $tree.FullName 'sub dir\b.bin'))
+    Check ((Client 'push -r tree "some files/tree copy"') -eq 'Pushed 2 files, 196618 bytes.') 'push -r'
+    Check ((Get-FileHash -LiteralPath (Join-Path $sub.FullName 'tree copy\sub dir\b.bin')).Hash -eq $hash) 'remote tree file'
+    Check ([IO.Directory]::Exists((Join-Path $sub.FullName 'tree copy\empty'))) 'remote empty directory'
+    Client 'push -r tree "some files/tree copy"' 2
+    Check ((Client 'push -rf tree "some files/tree copy"') -eq 'Pushed 2 files, 196618 bytes.') 'push -rf'
+    Check ((Client 'pull -r "some files/tree copy" back') -eq 'Pulled 2 files, 196618 bytes.') 'pull -r'
+    Check ((Get-FileHash -LiteralPath (Join-Path $localDir 'back\sub dir\b.bin')).Hash -eq $hash) 'local tree file'
+    Check ([IO.File]::ReadAllText((Join-Path $localDir 'back\a.txt')) -ceq 'alpha' -and
+        [IO.Directory]::Exists((Join-Path $localDir 'back\empty'))) 'local tree'
+    Client 'pull -r "some files/note.txt" nothing' 2
+    Check (![IO.Directory]::Exists((Join-Path $localDir 'nothing'))) 'pull -r needs a remote directory'
+    Client 'push -r tree ../outside' 2
     if (!$Encrypt) { Test-InterruptedUpload }
 
     $httpPort = Free-Port
@@ -237,6 +342,8 @@ try {
     Check ((Get-FileHash -LiteralPath (Join-Path $sub.FullName 'result.bin')).Hash -eq $hash) 'HTTP push in remote cwd'
     Check ((Post '{"command":"pull result.bin \"output file.bin\""}') -ceq 'Pulled 196613 bytes.') 'HTTP download status only'
     Check ((Get-FileHash -LiteralPath (Join-Path $localDir 'output file.bin')).Hash -eq $hash) 'HTTP pull in client cwd'
+    Check ((Post '{"command":"push -rf tree \"tree two\""}') -ceq 'Pushed 2 files, 196618 bytes.') 'HTTP directory upload'
+    Check ((Get-FileHash -LiteralPath (Join-Path $sub.FullName 'tree two\sub dir\b.bin')).Hash -eq $hash) 'HTTP tree in remote cwd'
     Post '{"command":"pull missing.bin incomplete.bin"}' 422
     Post '{"command":"push empty.bin result.bin"}' 422
     Post '{"command":"push empty.bin extra invalid"}' 422
@@ -246,8 +353,17 @@ try {
     Check ((Post '{"command":"pwd"}') -eq '/some files') 'session after errors'
     "AgentSSH smoke tests passed (encryption=$algorithm)."
 } finally {
+    if ($events) { $events.tcp.Dispose() }
+    Stop-Child $slow
     Stop-Child $api
     Stop-Child $server
-    if ([IO.Directory]::Exists($localDir)) { [IO.Directory]::Delete($localDir, $true) }
-    if ([IO.Directory]::Exists($temp)) { [IO.Directory]::Delete($temp, $true) }
+    foreach ($directory in $localDir, $temp) {
+        # A session process may still be ending in its working directory.
+        for ($i = 0; [IO.Directory]::Exists($directory); $i++) {
+            try { [IO.Directory]::Delete($directory, $true) } catch {
+                if ($i -ge 50) { throw }
+                Start-Sleep -Milliseconds 100
+            }
+        }
+    }
 }

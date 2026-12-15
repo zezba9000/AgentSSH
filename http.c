@@ -2,9 +2,41 @@
 
 #include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define BODY_MAX (COMMAND_MAX * 6 + 128)
+/* Requests that can run at once, each on its own AgentSSH session. */
+#define SESSIONS 16
+/* Seconds a connected HTTP client has to send its request. */
+#define REQUEST_WAIT 10
+
+/* PENDING waits for the HTTP request, RUNNING for the server's next frame.
+ * BUSY is inside a blocking step: logging in, a transfer or its reply. */
+enum { IDLE, PENDING, BUSY, RUNNING };
+
+typedef struct {
+    Connection server, web;
+    int connected; /* server is a logged-in session, kept for the next request */
+    int state;
+    int stream; /* POST /stream */
+    time_t accepted;
+    char cwd[PATH_CAP]; /* where the server session is */
+    char command[COMMAND_MAX + 1];
+    char *output; /* OUTPUT_MAX + 1 bytes once used */
+    OutputText collected;
+    Display display;
+} Slot;
+
+static Slot slots[SESSIONS];
+static Connection listener;
+/* Every request starts in this directory. A cd request moves it. */
+static char cwd[PATH_CAP];
+static const char *login_host, *login_port, *login_password, *web_port;
+static int login_encrypt;
+/* Counts pump() calls, so an outer call can tell that a nested one ran. */
+static unsigned int passes;
 
 static int equal_ci(const char *a, const char *b)
 {
@@ -121,12 +153,14 @@ static int decode_command(const char *body, char *command)
     return *p == '}' && !*skip_space(p + 1) && valid_line(command);
 }
 
-static void respond(Connection *web, const char *status, int ok, const char *text)
+static char json[OUTPUT_MAX * 2 + 64];
+
+/* Writes {"ok":...,"output":"..."}. A negative ok leaves that field out. */
+static size_t write_json(int ok, const char *text)
 {
-    static char json[OUTPUT_MAX * 2 + 64];
-    char header[256];
     size_t n;
-    strcpy(json, ok ? "{\"ok\":true,\"output\":\"" : "{\"ok\":false,\"output\":\"");
+    strcpy(json, ok < 0 ? "{\"output\":\"" :
+                 ok ? "{\"ok\":true,\"output\":\"" : "{\"ok\":false,\"output\":\"");
     n = strlen(json);
     /* Protocol text has already been validated: only CR, LF and TAB are
      * allowed below ASCII space. */
@@ -142,6 +176,13 @@ static void respond(Connection *web, const char *status, int ok, const char *tex
     }
     json[n++] = '"';
     json[n++] = '}';
+    return n;
+}
+
+static void respond(Connection *web, const char *status, int ok, const char *text)
+{
+    char header[256];
+    size_t n = write_json(ok, text);
     snprintf(header, sizeof(header),
              "HTTP/1.1 %s\r\nContent-Type: application/json; charset=utf-8\r\n"
              "Content-Length: %u\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
@@ -149,13 +190,31 @@ static void respond(Connection *web, const char *status, int ok, const char *tex
     if (net_write(web, header, strlen(header))) net_write(web, json, n);
 }
 
-static int read_command(Connection *web, const char *port, char *command)
+/* POST /stream answers with one JSON object per line as output arrives,
+ * each in its own HTTP chunk. The last one has the "ok" field. */
+static const char stream_header[] =
+    "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson; charset=utf-8\r\n"
+    "Transfer-Encoding: chunked\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+
+static int stream_event(Connection *web, int ok, const char *text)
 {
-    char line[4096], body[BODY_MAX + 1];
-    int post, host = 0, json = 0, have_length = 0, expect = 0;
+    char size[16];
+    size_t n = write_json(ok, text);
+    json[n++] = '\n';
+    snprintf(size, sizeof(size), "%x\r\n", (unsigned int)n);
+    return net_write(web, size, strlen(size)) && net_write(web, json, n) &&
+           net_write(web, "\r\n", 2);
+}
+
+/* 0: invalid, 1: GET /status or POST /command, 2: POST /stream. */
+static int read_request(Connection *web, const char *port, char *command)
+{
+    static char line[4096], body[BODY_MAX + 1];
+    int post, host = 0, typed = 0, have_length = 0, expect = 0;
     unsigned int length = 0, i;
     if (!read_line(web, line, sizeof(line))) return 0;
-    post = !strcmp(line, "POST /command HTTP/1.1");
+    post = !strcmp(line, "POST /command HTTP/1.1") ? 1 :
+           !strcmp(line, "POST /stream HTTP/1.1") ? 2 : 0;
     if (!post && strcmp(line, "GET /status HTTP/1.1")) return 0;
     for (i = 0; i < 64; ++i) {
         char *value;
@@ -174,8 +233,8 @@ static int read_command(Connection *web, const char *port, char *command)
             have_length = 1;
         } else if (equal_ci(line, "Content-Type")) {
             value[strcspn(value, ";")] = '\0';
-            if (json || !equal_ci(trim(value), "application/json")) return 0;
-            json = 1;
+            if (typed || !equal_ci(trim(value), "application/json")) return 0;
+            typed = 1;
         } else if (equal_ci(line, "Expect")) {
             if (!equal_ci(value, "100-continue")) return 0;
             expect = 1;
@@ -188,43 +247,250 @@ static int read_command(Connection *web, const char *port, char *command)
         strcpy(command, "status");
         return !length;
     }
-    if (!json || !length) return 0;
+    if (!typed || !length) return 0;
     if (expect && !net_write(web, "HTTP/1.1 100 Continue\r\n\r\n", 25)) return 0;
     if (!read_bytes(web, body, length) || memchr(body, 0, length)) return 0;
     body[length] = '\0';
-    return decode_command(body, command);
+    return decode_command(body, command) ? post : 0;
 }
 
-int http_serve(Connection *server, const char *port)
+static void drop(Slot *s)
 {
-    Connection listener, web;
-    char command[COMMAND_MAX + 1];
-    static char output[OUTPUT_MAX + 1];
-    if (!net_listen(&listener, "127.0.0.1", port)) {
-        fprintf(stderr, "Cannot listen on 127.0.0.1:%s.\n", port);
+    if (s->connected) net_close(&s->server);
+    s->connected = 0;
+}
+
+/* Sends the result and frees the slot. reply is the command's final reply,
+ * which may be s->output. A negative ok is a lost AgentSSH connection. */
+static void finish(Slot *s, int ok, const char *reply)
+{
+    if (ok < 0) reply = "AgentSSH connection failed.";
+    display_end(&s->display, ok > 0, reply);
+    if (s->stream) {
+        if (stream_event(&s->web, ok > 0, reply)) net_write(&s->web, "0\r\n\r\n", 5);
+    } else {
+        finish_output(&s->collected, reply);
+        respond(&s->web, ok > 0 ? "200 OK" : ok ? "502 Bad Gateway" :
+                "422 Unprocessable Content", ok > 0, s->output);
+    }
+    net_close(&s->web);
+    s->state = IDLE;
+    if (ok < 0) drop(s);
+}
+
+/* The HTTP client went away. Closing the session stops its command. */
+static void cancel(Slot *s)
+{
+    display_end(&s->display, 0, "HTTP client left. Command stopped.");
+    net_close(&s->web);
+    s->state = IDLE;
+    drop(s);
+}
+
+/* Give the request a session that is in the shared directory.
+ * 1: ready, 0: the reason is in s->output, -1: no connection. */
+static int session(Slot *s)
+{
+    char line[PATH_CAP + 4];
+    int ok;
+    if (!s->connected) {
+        if (!open_session(&s->server, login_host, login_port, login_password,
+                          login_encrypt)) return -1;
+        s->connected = 1;
+        if (request(&s->server, "pwd", s->output, NULL, NULL) != 1 ||
+            strlen(s->output) >= PATH_CAP) return -1;
+        strcpy(s->cwd, s->output);
+        if (!*cwd) strcpy(cwd, s->cwd);
+    }
+    if (!strcmp(s->cwd, cwd)) return 1;
+    snprintf(line, sizeof(line), "cd %s", cwd);
+    ok = request(&s->server, line, s->output, NULL, NULL);
+    if (ok == 1) {
+        strcpy(s->cwd, cwd);
+    } else if (!ok) {
+        /* Continue from where this session is, so later requests work. */
+        strcpy(cwd, s->cwd);
+        snprintf(s->output, PATH_CAP + 80,
+                 "The working directory is no longer available. Now in %s", cwd);
+    }
+    return ok;
+}
+
+static int changes_directory(const char *command)
+{
+    const char *verb = command + strspn(command, " ");
+    if (!strncmp(verb, "exec ", 5)) verb += 5 + strspn(verb + 5, " ");
+    return !strncmp(verb, "cd", 2) && (!verb[2] || verb[2] == ' ');
+}
+
+/* The HTTP request has arrived: read it and send its command. */
+static void begin(Slot *s)
+{
+    const char *args;
+    int route = read_request(&s->web, web_port, s->command), ok;
+    if (route && !s->output) s->output = malloc(OUTPUT_MAX + 1);
+    if (!route || !s->output) {
+        if (route) respond(&s->web, "503 Service Unavailable", 0, "Out of memory.");
+        else respond(&s->web, "400 Bad Request", 0, "Invalid AgentSSH HTTP request.");
+        net_close(&s->web);
+        s->state = IDLE;
+        return;
+    }
+    s->stream = route == 2;
+    s->collected.text = s->output;
+    s->collected.length = 0;
+    s->collected.truncated = 0;
+    memset(&s->display, 0, sizeof(s->display));
+    if (s->stream && !net_write(&s->web, stream_header, sizeof(stream_header) - 1)) {
+        net_close(&s->web);
+        s->state = IDLE;
+        return;
+    }
+    printf("assh> %s\n", s->command);
+    fflush(stdout);
+    s->state = BUSY;
+    ok = session(s);
+    if (ok == 1 && transfer_command(s->command, &args)) {
+        /* The file moves here. pump() runs between its chunks. */
+        ok = request(&s->server, s->command, s->output, NULL, NULL);
+    } else if (ok == 1) {
+        if (send_line(&s->server, s->command)) {
+            s->state = RUNNING;
+            return;
+        }
+        ok = -1;
+    }
+    finish(s, ok, s->output);
+}
+
+/* The server sent a frame: more output, or the reply that ends the command. */
+static void advance(Slot *s)
+{
+    static char frame[OUTPUT_MAX + 1];
+    size_t length;
+    int kind = read_frame(&s->server, frame, &length);
+    if (kind == 2) {
+        display_output(&s->display, frame, length);
+        if (!s->stream) collect_output(&s->collected, frame, length);
+        else if (!stream_event(&s->web, -1, frame)) cancel(s);
+        return;
+    }
+    finish(s, kind, frame);
+    if (kind == 1 && changes_directory(s->command)) {
+        /* "cd build && make" is a shell line that moves nothing, so ask. */
+        int ok = request(&s->server, "pwd", frame, NULL, NULL);
+        if (ok < 0) {
+            drop(s);
+        } else if (ok && strlen(frame) < PATH_CAP) {
+            strcpy(s->cwd, frame);
+            strcpy(cwd, frame);
+        }
+    }
+}
+
+static int accept_request(void)
+{
+    Connection web;
+    Slot *s = NULL;
+    int i;
+    if (!net_accept(&listener, &web)) return 0;
+    /* Prefer a session that is logged in and already in the shared directory. */
+    for (i = 0; i < SESSIONS; ++i) {
+        Slot *t = &slots[i];
+        if (t->state != IDLE) continue;
+        if (!s || (t->connected && (!s->connected ||
+                                    (!strcmp(t->cwd, cwd) && strcmp(s->cwd, cwd))))) s = t;
+    }
+    if (!s || !net_timeout(&web, 10000)) {
+        respond(&web, "503 Service Unavailable", 0, "Too many requests are running.");
+        net_close(&web);
         return 1;
     }
-    printf("AgentSSH HTTP API: http://127.0.0.1:%s (Ctrl+C to stop)\n", port);
-    fflush(stdout);
-    while (net_accept(&listener, &web)) {
-        int ok = 0;
-        if (!net_timeout(&web, 10000) || !read_command(&web, port, command)) {
-            respond(&web, "400 Bad Request", 0, "Invalid AgentSSH HTTP request.");
-        } else {
-            printf("assh> %s\n", command);
-            fflush(stdout);
-            ok = request(server, command, output);
-            if (ok < 0) {
-                respond(&web, "502 Bad Gateway", 0, "AgentSSH connection failed.");
-            } else {
-                display_reply(ok, output);
-                respond(&web, ok ? "200 OK" : "422 Unprocessable Content", ok, output);
-            }
+    s->web = web;
+    s->state = PENDING;
+    s->accepted = time(NULL);
+    return 1;
+}
+
+/* One pass of the event loop: wait for the listener, an HTTP client or a
+ * server session, then handle whatever is ready. There are no threads, so a
+ * transfer calls this between chunks to keep the other requests moving. */
+static int pump(int milliseconds)
+{
+    Connection *list[2 * SESSIONS + 1];
+    Slot *owner[2 * SESSIONS + 1];
+    int ready[2 * SESSIONS + 1], count = 1, i;
+    unsigned int pass = ++passes;
+    time_t now;
+    list[0] = &listener;
+    owner[0] = NULL;
+    for (i = 0; i < SESSIONS; ++i) {
+        Slot *s = &slots[i];
+        if (s->state != PENDING && s->state != RUNNING) continue;
+        list[count] = &s->web;
+        owner[count++] = s;
+        if (s->state == PENDING) {
+            /* Wake up to close a client that never sends its request. */
+            if (milliseconds < 0 || milliseconds > 1000) milliseconds = 1000;
+            continue;
         }
-        net_close(&web);
-        if (ok < 0) break;
+        list[count] = &s->server;
+        owner[count++] = s;
+        /* One packet or record can hold more than one frame. */
+        if (s->server.start < s->server.end) milliseconds = 0;
     }
+    if (!net_wait(list, count, ready, milliseconds)) return 0;
+    now = time(NULL);
+    /* A handler that runs a transfer pumps too. What this pass saw is then
+     * out of date, so stop. */
+    for (i = 1; i < count && pass == passes; ++i) {
+        Slot *s = owner[i];
+        if (list[i] == &s->server) {
+            if (s->state == RUNNING && (ready[i] || s->server.start < s->server.end))
+                advance(s);
+        } else if (s->state == PENDING) {
+            if (ready[i]) begin(s);
+            else if (now - s->accepted >= REQUEST_WAIT) {
+                net_close(&s->web);
+                s->state = IDLE;
+            }
+        } else if (s->state == RUNNING && ready[i]) {
+            /* A waiting HTTP client sends nothing more, so it has left. */
+            char extra[64];
+            if (net_read(&s->web, extra, (int)sizeof(extra)) <= 0) cancel(s);
+        }
+    }
+    return pass != passes || !ready[0] || accept_request();
+}
+
+static void idle(void)
+{
+    pump(0);
+}
+
+int http_serve(const char *host, const char *port, const char *password, int encrypt,
+               const char *http_port)
+{
+    login_host = host;
+    login_port = port;
+    login_password = password;
+    login_encrypt = encrypt;
+    web_port = http_port;
+    /* Log in before listening, so a wrong password fails at startup. */
+    slots[0].output = malloc(OUTPUT_MAX + 1);
+    if (!slots[0].output || session(&slots[0]) != 1) {
+        if (slots[0].connected) fputs("AgentSSH connection failed.\n", stderr);
+        return 1;
+    }
+    if (!net_listen(&listener, "127.0.0.1", http_port)) {
+        fprintf(stderr, "Cannot listen on 127.0.0.1:%s.\n", http_port);
+        return 1;
+    }
+    transfer_idle = idle;
+    printf("AgentSSH HTTP API: http://127.0.0.1:%s (Ctrl+C to stop)\n", http_port);
+    fflush(stdout);
+    while (pump(-1)) {}
     net_close(&listener);
-    fputs("AgentSSH connection or HTTP listener failed.\n", stderr);
+    fputs("AgentSSH HTTP listener failed.\n", stderr);
     return 1;
 }

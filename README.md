@@ -108,9 +108,11 @@ To run one command and disconnect, use `.\dist\assh.exe 127.0.0.1 ls`. Quote a
 command that uses shell syntax so your local shell passes it on unchanged:
 `./dist/assh 192.168.1.20 'make 2>&1 | tail -n 20'`.
 
-The server handles **one active session at a time**. Exit the prompt before
-starting another client or the HTTP bridge. Use Ctrl+C to stop the server
-or bridge. For non-ASCII interactive text, use a UTF-8 terminal (`chcp 65001` on Windows).
+Each client gets its own session, so several clients and the HTTP bridge can
+be connected at once. A long command in one session does not hold up the
+others, and each session has its own working directory. Use Ctrl+C to stop
+the server or bridge. Stopping `asshd` ends its sessions.
+For non-ASCII interactive text, use a UTF-8 terminal (`chcp 65001` on Windows).
 
 After authentication, the server prints each valid command line to stdout
 as `asshd> COMMAND` before processing it. Errors go to stderr. For example:
@@ -213,8 +215,9 @@ command. Commands are case-sensitive.
 - `cd [PATH]` — change the session directory; no path resets it to `/`.
 - `ls [PATH]` — list the specified directory or the current one. Directories end in `/`.
 - `cat PATH` — return a UTF-8 text file up to 64 KiB, not binary data.
-- `pull REMOTE [LOCAL]` — download a file from the server to the client.
-- `push LOCAL [REMOTE]` — upload a file from the client to the server.
+- `pull [-f] [-r] REMOTE [LOCAL]` — download a file from the server to the client.
+- `push [-f] [-r] LOCAL [REMOTE]` — upload a file from the client to the server.
+  `-f` replaces existing files and `-r` copies a directory.
 - `exit` or `quit` — leave the interactive client locally. These are not HTTP commands.
 
 ### Host commands
@@ -239,13 +242,13 @@ assh> powershell -NoProfile -Command "Get-Process | Select-Object -First 5"
   on Linux and `%VARIABLES%` on Windows. A `cd` inside a longer command line,
   such as `cd build && make`, applies to that line only. Variables set by one
   command are not kept for the next.
-- **Output.** The reply arrives when the command ends, with stdout and stderr
-  combined in order. Bytes that are not UTF-8 text are shown as `?`. A reply
-  holds 64 KiB: longer output keeps the end and starts with
-  `[earlier output truncated]`. Redirect to a file and `pull` it to get
-  everything.
-- **Exit status.** Status 0 is success. Otherwise the reply is an error whose
-  last line is `[exit N]`, the CLI returns `2`, and HTTP returns `422`.
+- **Output.** stdout and stderr are combined in order and sent while the
+  command runs. The prompt and the one-shot CLI print it as it arrives, with
+  no size limit. Bytes that are not UTF-8 text are shown as `?`. For HTTP see
+  [Client HTTP API](#client-http-api).
+- **Exit status.** Status 0 is success. Otherwise the command ends with the
+  error `[exit N]`. The CLI prints it on stderr after the output and returns
+  `2`. HTTP returns `422`.
 - **No terminal.** Input is empty and there is no console, so a program that
   prompts or draws a full-screen interface fails or exits at once. Use each
   tool's non-interactive options.
@@ -289,11 +292,32 @@ that side. The server's `--root` applies to both transfer directions.
 Absolute paths also work where allowed. The local path stays on the client.
 
 Files are streamed as bytes without text conversion or the 64 KiB `cat`
-limit. The parent directory must exist. Transfers create new files only;
-existing files are never overwritten. A receiver stages the data in a
+limit. The parent directory must exist. A receiver stages the data in a
 sibling `.assh-*.part` file and renames it only on success. On a detected
-transfer error or disconnect it discards the incomplete file. These commands
-copy individual files, not directories, metadata or permissions.
+transfer error or disconnect it discards the incomplete file, and with `-f`
+the previous file stays as it was. Timestamps and ownership are not copied.
+
+Options come before the paths and can be combined, e.g. `push -rf build`:
+
+- **`-f` replaces.** Without it a transfer only creates new files and fails
+  if the destination exists. With it an existing regular file is replaced,
+  never a directory. On Linux the replaced file keeps its permissions.
+- **`-r` copies a directory** with everything below it, including empty
+  directories. The destination is the new directory itself: `push -r build
+  backup/build`. It may already exist. Files that are already there make the
+  copy fail unless you add `-f`, and files that exist only at the
+  destination are left alone. Links and special files are skipped.
+
+```text
+assh> push -r build
+Pushed 42 files, 1830211 bytes.
+assh> pull -rf logs "old logs"
+Pulled 7 files, 90412 bytes.
+```
+
+A directory copy stops at the first file that fails and names it. The files
+copied before it stay. Both options need an `asshd` that reports
+`transfers=pull,push,replace,tree` in `status`.
 
 ### Navigating Linux paths
 
@@ -327,7 +351,7 @@ The path checks are not an OS sandbox; use a trusted, stable tree.
 
 ## Client HTTP API
 
-With `asshd` running and no other client connected, start the bridge:
+With `asshd` running, start the bridge:
 
 ```powershell
 .\dist\assh.exe 127.0.0.1 --http 8080
@@ -339,8 +363,8 @@ This includes initiating transfers that read or create files on the client
 as the user running `assh`. Only enable the bridge on a trusted machine.
 For an encrypted AgentSSH server use `.\dist\assh.exe 127.0.0.1 --encrypt --http 8080`.
 This protects only the connection to `asshd`; the loopback API is still HTTP.
-All requests share the same working directory and run sequentially. The client
-prints every forwarded command as `assh> COMMAND` followed by the result.
+The client prints every forwarded command as `assh> COMMAND` followed by its
+output.
 
 From a third terminal:
 
@@ -354,13 +378,68 @@ Invoke-RestMethod "$api/command" -Method Post -ContentType 'application/json' `
 - `GET /status` sends `status` to the connected server.
 - `POST /command` accepts exactly one JSON field, `command`, containing a
   portable or host command. Examples: `{"command":"ls /"}` and
-  `{"command":"git status --short"}`.
+  `{"command":"git status --short"}`. The reply arrives when the command ends.
+- `POST /stream` accepts the same body and reports output while the command
+  runs.
 
-Both endpoints return JSON. For example, the `echo` request returns:
+`GET /status` and `POST /command` return one JSON object. For example, the
+`echo` request returns:
 
 ```json
 {"ok":true,"output":"hello from an agent"}
 ```
+
+A host command's reply holds 64 KiB of output. Longer output keeps the end
+and starts with `[earlier output truncated]`. A failed command returns its
+output followed by `[exit N]` on the last line. Use `POST /stream` to get all
+of the output.
+
+### Output while a command runs
+
+`POST /stream` answers `200` with `Content-Type: application/x-ndjson` and
+chunked transfer encoding: one JSON object per line, sent as soon as the
+server produces output. Lines with only `output` carry the next piece of
+text. The last line has `ok` and ends the response:
+
+```powershell
+'{"command":"ping -n 3 127.0.0.1"}' |
+    curl.exe -s -N -H 'Content-Type: application/json' -d '@-' "$api/stream"
+```
+
+```json
+{"output":"\r\nPinging 127.0.0.1 with 32 bytes of data:\r\nReply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\n"}
+{"output":"Reply from 127.0.0.1: bytes=32 time<1ms TTL=128\r\n"}
+{"ok":true,"output":""}
+```
+
+`Invoke-RestMethod` waits for the whole response, so use `curl.exe -N` or an
+HTTP client that reads the response line by line. On Linux:
+`curl -sN -H 'Content-Type: application/json' -d '{"command":"make"}' http://127.0.0.1:8080/stream`.
+
+Join the `output` pieces in order to get the complete text, with no size
+limit. A piece can end in the middle of a line. For a failed command the last
+line is `{"ok":false,"output":"[exit N]"}`. A portable command or a transfer
+sends only the last line, with its whole reply in `output`. An invalid
+request gets a normal `400` JSON reply instead of a stream.
+
+### Several requests at once
+
+Up to 16 requests can run at the same time. Each one uses its own AgentSSH
+session, which the bridge opens when needed and keeps for later requests, so
+a ten-minute build does not hold up a `status` or a `cat`. With all 16 busy,
+a new request gets `503`.
+
+- **One working directory.** Every request starts in the bridge's current
+  directory, as if all of them were typed at one prompt. A request that is
+  only a `cd` moves it for the requests that start afterwards. A command that
+  is already running stays where it started.
+- **Stopping a command.** Close the HTTP connection. The bridge closes that
+  request's session, which stops the command and the programs it started.
+- **Transfers.** File bytes move through the bridge process itself. Other
+  requests keep running during a transfer, but a second transfer that starts
+  meanwhile finishes before the first one continues.
+- **Server log.** To follow the directory, the bridge also sends its own
+  `pwd` and `cd` commands, which appear in the `asshd` log.
 
 For transfers, HTTP carries only the command and the final status. The client
 reads or writes the local file itself. No file bytes, Base64, or multipart
@@ -375,16 +454,17 @@ Invoke-RestMethod "$api/command" -Method Post -ContentType 'application/json' `
 {"ok":true,"output":"Pulled 1472 bytes."}
 ```
 
-For an upload, use `{"command":"push input.bin jobs/input.bin"}`. The HTTP
-request waits for a transfer or a host command to complete, so set the
-caller's timeout accordingly. Requests are handled one at a time: a build
-that takes ten minutes holds the bridge for ten minutes.
-`cat` remains a text-output command and returns its text in the JSON response.
+For an upload, use `{"command":"push input.bin jobs/input.bin"}`, and for a
+directory `{"command":"push -rf build"}`. A `POST /command` request waits for
+a transfer or a host command to complete, so set the caller's timeout
+accordingly. `cat` remains a text-output command and returns its text in the
+JSON response.
 
 Responses use `200` for success, `400` for an invalid request, `422` for a
-server command error, or `502` if the AgentSSH connection fails. Errors set
-`ok` to `false` and put the message in `output`. Restart the bridge after a
-lost connection.
+server command error, `502` if the AgentSSH connection fails, or `503` when
+16 requests are already running. Errors set `ok` to `false` and put the
+message in `output`. After a lost connection the bridge keeps running and
+logs in again for the next request.
 
 Use HTTP/1.1 with `Host: 127.0.0.1:PORT` or `localhost:PORT`. POST requires
 `Content-Type: application/json` and `Content-Length`. The bridge accepts one
@@ -401,14 +481,33 @@ API client, not browser JavaScript.
 2. The client sends one UTF-8 command line. Lines end in LF (CRLF also
    accepted). Commands and passwords are limited to 4,096 bytes excluding
    the terminator and cannot contain control characters.
-3. The server sends `OK N` or `ERR N` followed by LF and exactly `N` bytes
+3. For a host command the server first sends its output as it is produced:
+   zero or more frames of `OUT N`, LF and exactly `N` bytes of UTF-8 text
+   (1–4,096). Portable commands send no `OUT` frames.
+4. The server sends `OK N` or `ERR N` followed by LF and exactly `N` bytes
    of UTF-8 output, up to 65,536 bytes. There is no extra delimiter after
-   the payload. Repeat from step 2 or close the connection.
+   the payload. After `OUT` frames this reply is empty or `[exit N]`.
+   Repeat from step 2 or close the connection.
+
+A server whose `status` has `output=stream` sends `OUT` frames. A client from
+before they existed cannot read them, so update `assh` together with `asshd`.
+A current client works with either kind of server.
+
+The server serves each connection in its own process: Linux forks, and on
+Windows the listener starts another `asshd.exe` and hands it the socket and
+the password through a private pipe. Neither side uses threads. The HTTP
+bridge is one `select`/`poll` loop over its HTTP clients and server sessions.
 
 ### Transfer framing
 
 For `pull` and `push`, the client sends the verb followed by a space and
-the remote path only. The server first returns a normal error or an `OK`
+the remote path only. `push -f PATH` replaces an existing file. Two more
+forms move no file data and return a normal reply: `push -d PATH` makes a
+directory and `pull -l PATH` lists one in the `ls` format. A directory copy
+is a series of these requests made by the client. A path that starts with
+`-` is sent as `./-name`.
+
+For a file, the server first returns a normal error or an `OK`
 reply with payload `READY`. Only after `READY` does the sender stream chunks:
 each starts with a two-byte big-endian length followed by 1–4094 raw bytes.
 Length zero means EOF; `0xffff` aborts the transfer. After the terminator
@@ -451,5 +550,7 @@ clock seed. There is no external crypto library.
 portable command set and passes other lines to `host_exec`. `win32_*.c` and
 `linux_*.c` implement the platform interfaces in `assh.h`; `*_exec.c` holds
 the host shell adapter. A port without a shell can return an error from
-`host_exec` and keep the portable commands. `http.c` is linked only into the client.
+`host_exec` and keep the portable commands. A port without processes returns
+0 from `host_session` and serves one client at a time. `http.c` is linked
+only into the client and needs `net_wait` (`select` or `poll`).
 The shared C code targets C11 or earlier.

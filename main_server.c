@@ -64,7 +64,8 @@ static void usage(void)
 int main(int argc, char **argv)
 {
     const char *address = DEFAULT_BIND, *port = ASSH_PORT, *root = NULL;
-    const char *password;
+    const char *password, *session = NULL;
+    static char supplied[COMMAND_MAX + 1];
     char start[PATH_CAP];
     Connection listener, client;
     int i, encrypt = 0, no_exec = 0, exec_enabled;
@@ -72,6 +73,9 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--help")) {
             usage();
             return 0;
+        } else if (!strcmp(argv[i], "--session") && i + 1 < argc) {
+            /* Not for users: the Windows listener starts each session this way. */
+            session = argv[++i];
         } else if (!strcmp(argv[i], "--encrypt")) {
             encrypt = 1;
         } else if (!strcmp(argv[i], "--no-exec")) {
@@ -97,6 +101,18 @@ int main(int argc, char **argv)
         fprintf(stderr, "Cannot use '%s' as the server directory.\n", root ? root : ".");
         return 2;
     }
+    if (session) {
+        if (!net_init()) return 1;
+        if (!host_adopt(session, &client, supplied)) {
+            fputs("asshd: Cannot start the session.\n", stderr);
+            net_cleanup();
+            return 1;
+        }
+        serve(&client, supplied, encrypt, start, exec_enabled);
+        net_close(&client);
+        net_cleanup();
+        return 0;
+    }
     password = read_password("Set AgentSSH server password: ");
     if (!password) return 2;
     if (!net_init()) return 1;
@@ -105,13 +121,16 @@ int main(int argc, char **argv)
         net_cleanup();
         return 1;
     }
-    printf("asshd listening on %s:%s (%s, password required, exec=%s, read/create %s: %s)\n",
+    printf("asshd listening on %s:%s (%s, password required, exec=%s, files in %s: %s)\n",
            address, port, encrypt ? ENC_NAME : "cleartext", exec_enabled ? "on" : "off",
            root ? "root" : "local drives, starting directory", root ? root : start);
     fflush(stdout);
     while (net_accept(&listener, &client)) {
-        serve(&client, password, encrypt, start, exec_enabled);
+        /* 1: another process serves this client, 2: this is that process. */
+        int role = host_session(&listener, &client, password);
+        if (role != 1) serve(&client, password, encrypt, start, exec_enabled);
         net_close(&client);
+        if (role == 2) return 0;
     }
     fputs("Accept failed.\n", stderr);
     net_close(&listener);

@@ -191,16 +191,97 @@ int send_reply(Connection *c, int ok, const char *output)
     return send_line(c, header) && transport_write(c, output, length);
 }
 
-int read_reply(Connection *c, char *output)
+int send_output(Connection *c, const char *text, size_t length)
+{
+    char frame[STREAM_MAX + 16];
+    int used;
+    if (!length || length > STREAM_MAX) return 0;
+    used = snprintf(frame, 16, "OUT %u\n", (unsigned int)length);
+    memcpy(frame + used, text, length);
+    return transport_write(c, frame, (size_t)used + length);
+}
+
+int read_frame(Connection *c, char *text, size_t *length)
 {
     char header[32];
-    unsigned int length;
-    int ok;
+    const char *number = header + 4;
+    unsigned int n, max = OUTPUT_MAX;
+    int kind;
     if (!read_line(c, header, sizeof(header))) return -1;
-    ok = !strncmp(header, "OK ", 3);
-    if (!ok && strncmp(header, "ERR ", 4)) return -1;
-    if (!parse_number(header + (ok ? 3 : 4), OUTPUT_MAX, &length) ||
-        !read_bytes(c, output, length) || !valid_text(output, length, 1)) return -1;
-    output[length] = '\0';
-    return ok;
+    if (!strncmp(header, "OK ", 3)) {
+        kind = 1;
+        number = header + 3;
+    } else if (!strncmp(header, "ERR ", 4)) {
+        kind = 0;
+    } else if (!strncmp(header, "OUT ", 4)) {
+        kind = 2;
+        max = STREAM_MAX;
+    } else return -1;
+    if (!parse_number(number, max, &n) || (kind == 2 && !n) ||
+        !read_bytes(c, text, n) || !valid_text(text, n, 1)) return -1;
+    text[n] = '\0';
+    if (length) *length = n;
+    return kind;
+}
+
+int read_reply(Connection *c, char *output)
+{
+    int kind = read_frame(c, output, NULL);
+    return kind == 2 ? -1 : kind;
+}
+
+#define TRUNCATED_NOTE "[earlier output truncated]\n"
+/* Leave room for the note above and a final reply such as [exit N]. */
+#define COLLECT_CAP (OUTPUT_MAX - 64)
+
+void collect_output(OutputText *out, const char *data, size_t length)
+{
+    if (length > COLLECT_CAP) {
+        data += length - COLLECT_CAP;
+        length = COLLECT_CAP;
+    }
+    if (out->length + length > COLLECT_CAP) {
+        /* Build errors come last, so drop the oldest text a quarter at a time. */
+        size_t drop = out->length + length - COLLECT_CAP;
+        if (drop < COLLECT_CAP / 4) drop = COLLECT_CAP / 4;
+        if (drop > out->length) drop = out->length;
+        memmove(out->text, out->text + drop, out->length - drop);
+        out->length -= drop;
+        out->truncated = 1;
+    }
+    memcpy(out->text + out->length, data, length);
+    out->length += length;
+}
+
+void finish_output(OutputText *out, const char *reply)
+{
+    char *text = out->text;
+    size_t n = out->length, extra = strlen(reply);
+    if (!n && !out->truncated) {
+        /* No earlier output: the reply is the whole text. */
+        memmove(text, reply, extra + 1);
+        return;
+    }
+    /* Dropping old text can split a character. */
+    make_text(text, &n);
+    while (n && (text[n - 1] == '\n' || text[n - 1] == '\r')) --n;
+    if (out->truncated) {
+        size_t note = sizeof(TRUNCATED_NOTE) - 1;
+        /* Start at a whole line. */
+        char *line = memchr(text, '\n', n);
+        if (line && (size_t)(line + 1 - text) < n) {
+            n -= (size_t)(line + 1 - text);
+            memmove(text, line + 1, n);
+        }
+        memmove(text + note, text, n);
+        memcpy(text, TRUNCATED_NOTE, note);
+        n += note;
+    }
+    if (extra > OUTPUT_MAX - n - 1) extra = OUTPUT_MAX - n - 1;
+    if (extra) {
+        if (n) text[n++] = '\n';
+        memcpy(text + n, reply, extra);
+        n += extra;
+    }
+    make_text(text, &n);
 }
