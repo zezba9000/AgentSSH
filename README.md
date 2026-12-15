@@ -274,6 +274,14 @@ assh> powershell -NoProfile -Command "Get-Process | Select-Object -First 5"
 - **Exit status.** Status 0 is success. Otherwise the command ends with the
   error `[exit N]`. The CLI prints it on stderr after the output and returns
   `2`. HTTP returns `422`.
+- **Quotes on Windows.** `cmd.exe` knows only double quotes. Text in single
+  quotes is not protected, so `powershell -Command 'a | b'` pipes into `b`.
+  Inside a double-quoted argument, write an inner quote as `\"`. The server
+  keeps `cmd.exe` from acting on `|`, `&`, `<`, `>`, `(`, `)` and `^` between
+  two of them, so this works as written:
+  `powershell -Command "Get-Content app.log | Select-String \"error|fail\""`.
+  A quoted path that ends in a backslash, such as `dir "C:\some dir\"`, is
+  still read as a path.
 - **No terminal.** Input is empty and there is no console, so a program that
   prompts or draws a full-screen interface fails or exits at once. Use each
   tool's non-interactive options.

@@ -57,6 +57,59 @@ static int native_path(const char *path, WCHAR *native)
     return 1;
 }
 
+#define CMD_OPERATORS "&|<>()^"
+
+/* cmd.exe ends a quoted string at every quote character. Programs do not:
+ * to them \" inside a quoted argument is a quote character, as in
+ *     powershell -Command "Get-Content log | Select-String \"error|fail\""
+ * cmd.exe would read the text between the inner quotes itself and take its
+ * | for a pipe. Put cmd.exe's escape character before its operators there,
+ * so the argument reaches the program as written.
+ * Returns 0 to run the line as typed: it has no inner quotes, or its \" may
+ * be the end of a path, as in dir "C:\some dir\" & echo done. That is the
+ * case when a \" is outside an argument's quotes or the quotes do not pair
+ * up. out holds up to twice the length of in. */
+static int shield_inner_quotes(const char *in, char *out)
+{
+    int program = 0; /* inside quotes as the program reads the line */
+    int shell = 0;   /* inside quotes as cmd.exe reads it */
+    int inner = 0;
+    size_t slashes = 0;
+    for (; *in; ++in) {
+        char ch = *in;
+        int escaped = slashes & 1;
+        slashes = ch == '\\' ? slashes + 1 : 0;
+        if (ch == '^' && !shell && in[1]) {
+            /* An escape that was typed for cmd.exe stays as it is. */
+            if (in[1] == '"') return 0;
+            if (!program || strchr(CMD_OPERATORS, in[1])) {
+                *out++ = ch;
+                *out++ = *++in;
+                continue;
+            }
+        }
+        if (ch == '"') {
+            if (escaped) {
+                if (!program) return 0;
+                inner = 1;
+            } else if (program && in[1] == '"') {
+                /* "" is one quote character to the program. cmd.exe leaves
+                 * and enters its quotes again, which changes nothing. */
+                *out++ = *in++;
+                shell = !shell;
+            } else {
+                program = !program;
+            }
+            shell = !shell;
+        } else if (program && !shell && strchr(CMD_OPERATORS, ch)) {
+            *out++ = '^';
+        }
+        *out++ = ch;
+    }
+    *out = '\0';
+    return inner && !program;
+}
+
 /* A waiting client sends nothing, so a readable socket has closed. */
 static int client_lost(SOCKET s, int *watch)
 {
@@ -76,7 +129,8 @@ static int client_lost(SOCKET s, int *watch)
  * server. The command has no console: input is empty and output is piped. */
 int host_exec(Connection *client, const char *cwd, const char *command, char *output)
 {
-    static WCHAR line[COMMAND_MAX + 64], again[COMMAND_MAX + 64];
+    static WCHAR line[2 * COMMAND_MAX + 64], again[2 * COMMAND_MAX + 64];
+    static char shielded[2 * COMMAND_MAX + 1];
     static ExecStream out;
     WCHAR shell[MAX_PATH + 16], directory[PATH_CAP], *env;
     SECURITY_ATTRIBUTES attr = {sizeof(attr), NULL, TRUE};
@@ -98,8 +152,9 @@ int host_exec(Connection *client, const char *cwd, const char *command, char *ou
     wcscat(shell, L"\\cmd.exe");
     wcscpy(line, SHELL_PREFIX);
     used = wcslen(line);
+    if (shield_inner_quotes(command, shielded)) command = shielded;
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, command, -1,
-                             line + used, COMMAND_MAX + 1)) return failed(output);
+                             line + used, 2 * COMMAND_MAX + 1)) return failed(output);
     wcscat(line, L"\"");
     wcscpy(again, line); /* CreateProcessW may change its command line. */
 

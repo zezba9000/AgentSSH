@@ -252,6 +252,13 @@ try {
     Check ((Post (@{command="cd $start"} | ConvertTo-Json)) -eq $start) 'HTTP return to starting drive'
     Check ((Post '{"command":"cat some files\\note.txt"}') -ceq "one`r`ntwo") 'HTTP relative path'
     Check ((PostError '{"command":"echo partial& exit 3"}' 422) -ceq "partial`n[exit 3]") 'HTTP host command error'
+    # \" inside a quoted argument is a quote for the program, so cmd.exe must
+    # not run the | or & between two of them. A path that ends in \" still works.
+    $inner = 'powershell -NoProfile -Command "Write-Output \"a|b & (c)\" | ForEach-Object { \"$_ > ^d\" }" | findstr d'
+    Check ((Post (@{command=$inner} | ConvertTo-Json)) -ceq 'a|b & (c) > ^d') 'operators inside inner quotes'
+    Check ((Post (@{command='echo "a\"b|c\"d"'} | ConvertTo-Json)) -ceq '"a\"b|c\"d"') 'inner quotes without a program'
+    Check ((Post (@{command="dir /b `"$($sub.FullName)\`" & echo done"} | ConvertTo-Json)) -ceq
+        "made.txt`r`nnote.txt`r`ndone") 'quoted path ending in a backslash'
     $big = Post '{"command":"for /L %i in (1,1,12000) do @echo %i"}'
     Check ($big.StartsWith("[earlier output truncated]`n") -and $big.EndsWith("`r`n12000") -and
         $big.Length -le 65536) 'HTTP reply keeps the newest 64 KiB'
