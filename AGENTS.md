@@ -69,6 +69,8 @@ AgentSSH connection. Keep these requirements:
 - Entry points are `main_client.c` and `main_server.c`.
 - Keep protocol code separate from platform code (`win32_*.c` / `linux_*.c`).
 - Command execution should go through an abstract interface so the same high-level commands work on Windows and (future) non-POSIX targets.
+- `dotnet --info` and `gcc --version` are fixed server diagnostics. Resolve tools from trusted absolute `PATH` entries at startup. Never pass client input to an OS shell or the shared password to a child.
+- `asshd` logs authenticated commands and errors, not handshake input, successful replies or file contents.
 - Prefer simple, explicit state machines over heavy frameworks.
 
 ### Suggested high-level command model (initial)

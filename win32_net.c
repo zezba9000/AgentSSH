@@ -19,6 +19,10 @@ static int attach(Connection *c, SOCKET s)
 {
     BOOL on = TRUE;
     if (s == INVALID_SOCKET) return 0;
+    if (!SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0)) {
+        closesocket(s);
+        return 0;
+    }
     c->handle = s;
     c->start = c->end = 0;
     c->encrypted = 0;
@@ -61,7 +65,8 @@ int net_listen(Connection *c, const char *address, const char *port)
     addr.sin_port = htons((u_short)number);
     s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return 0;
-    if (setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&on, sizeof(on)) ||
+    if (!SetHandleInformation((HANDLE)s, HANDLE_FLAG_INHERIT, 0) ||
+        setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&on, sizeof(on)) ||
         bind(s, (struct sockaddr *)&addr, sizeof(addr)) || listen(s, SOMAXCONN)) {
         closesocket(s);
         return 0;

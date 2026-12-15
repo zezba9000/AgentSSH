@@ -70,13 +70,21 @@ int fs_list(const char *path, char *output);
 int fs_cat(const char *path, char *output);
 int execute(Session *session, const char *command, char *output);
 
+/* Server-only diagnostics. No program names or arguments from the wire. */
+enum Diagnostic { DOTNET_INFO, GCC_VERSION };
+enum DiagnosticResult { DIAG_OK, DIAG_MISSING, DIAG_FAILED, DIAG_TIMEOUT, DIAG_TOO_LONG };
+#define DIAG_TIMEOUT_MS 8000
+void init_diagnostics(void);
+enum DiagnosticResult diagnostic(enum Diagnostic tool, char *output, size_t *length);
+
 /* Binary transfers. A destination is staged until fs_finish(..., 1). */
 typedef struct TransferFile TransferFile;
 TransferFile *fs_open_transfer(const char *path, int writing);
 int fs_read_chunk(TransferFile *file, char *data, int capacity);
 int fs_write_chunk(TransferFile *file, const char *data, int length);
 int fs_finish(TransferFile *file, int commit);
-int server_transfer(Connection *client, const char *cwd, const char *command);
+/* Sends READY when needed. Caller logs and sends the final reply. */
+int server_transfer(Connection *client, const char *cwd, const char *command, char *output);
 
 /* Client only. */
 void display_reply(int ok, const char *output);

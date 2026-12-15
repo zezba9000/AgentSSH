@@ -1,4 +1,4 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netdb.h>
@@ -53,7 +53,7 @@ int net_listen(Connection *c, const char *address, const char *port)
         inet_pton(AF_INET, address, &addr.sin_addr) != 1) return 0;
     addr.sin_family = AF_INET;
     addr.sin_port = htons((uint16_t)number);
-    fd = socket(AF_INET, SOCK_STREAM, 0);
+    fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return 0;
     if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) ||
         bind(fd, (struct sockaddr *)&addr, sizeof(addr)) || listen(fd, SOMAXCONN)) {
@@ -68,7 +68,7 @@ int net_accept(Connection *listener, Connection *c)
 {
     int fd;
     do {
-        fd = accept((int)listener->handle, NULL, NULL);
+        fd = accept4((int)listener->handle, NULL, NULL, SOCK_CLOEXEC);
     } while (fd < 0 && (errno == EINTR || errno == ECONNABORTED));
     return attach(c, fd);
 }

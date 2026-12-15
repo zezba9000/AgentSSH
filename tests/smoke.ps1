@@ -119,6 +119,13 @@ try {
     $script:password = 'smoke-test'
     $server = Start-Child 'asshd.exe' $serverArgs $temp
     Check ((Read-Log $server).Contains("listening on 127.0.0.1:$port ")) 'loopback binding'
+    Client 'gcc --version extra' 2
+    Check ((Read-Log $server) -ceq 'asshd> gcc --version extra') 'server logs commands'
+    $errorLine = $server.StandardError.ReadLineAsync()
+    Check ($errorLine.Wait(5000) -and $errorLine.Result -eq 'asshd: Usage: gcc --version') 'server logs errors'
+    # Drain redirected logs so a maximum-length command cannot fill the pipe.
+    $serverLog = $server.StandardOutput.ReadToEndAsync()
+    $serverErrors = $server.StandardError.ReadToEndAsync()
     $script:password = $null
     Client 'ls' 1
     $script:password = 'incorrect'
@@ -161,6 +168,8 @@ try {
     $script:password = 'smoke-test'
     $server = Start-Child 'asshd.exe' "$serverArgs --root `"$temp`""
     Check ((Read-Log $server) -match 'password required') 'server password'
+    $serverLog = $server.StandardOutput.ReadToEndAsync()
+    $serverErrors = $server.StandardError.ReadToEndAsync()
     $script:password = ''
     Client 'status' 1
     $script:password = 'smoke-test'

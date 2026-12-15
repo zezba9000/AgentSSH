@@ -101,6 +101,19 @@ The server handles **one active session at a time**. Exit the prompt before
 starting another client or the HTTP bridge. Use Ctrl+C to stop the server
 or bridge. For non-ASCII interactive text, use a UTF-8 terminal (`chcp 65001` on Windows).
 
+After authentication, the server prints each valid command line to stdout
+as `asshd> COMMAND` before processing it. Errors go to stderr. For example:
+
+```text
+asshd> gcc --version
+asshd> cat missing.txt
+asshd: File unavailable.
+```
+
+The server doesn't log handshake passwords, successful replies, or file
+contents. Command arguments are visible, so don't put secrets in commands.
+For transfers, the server sees only the remote path.
+
 ## Options
 
 ```text
@@ -163,17 +176,19 @@ password in cleartext mode.
 
 ## Portable commands
 
-Commands are case-sensitive. `shell` and `exec` use only the built-ins below.
-They do not launch `cmd.exe`, PowerShell, native programs, or scripts. There
-is no expansion, redirection, or piping on the server.
+Commands are case-sensitive. `shell` and `exec` use the command list below,
+not the operating system's shell. There is no expansion, redirection, piping,
+or fallback to arbitrary programs.
 
 - `help` — list server commands.
 - `status` — report protocol version, shell type, encryption and file access.
 - `shell` — start an interactive session when used as the CLI command.
   Inside a session or via HTTP, return the shell greeting.
-- `exec COMMAND` — run one built-in, e.g. `exec echo hello`. The prefix is optional.
+- `exec COMMAND` — run one supported command, e.g. `exec echo hello`. The prefix is optional.
 - `echo [TEXT]` — return the rest of the line as text.
 - `date` — return the server's UTC time, e.g. `2026-12-11T21:00:00Z`.
+- `dotnet --info` — report the server's .NET SDK and runtime information.
+- `gcc --version` — report the server's GCC version.
 - `pwd` — show the session directory using forward slashes.
 - `cd [PATH]` — change the session directory; no path resets it to `/`.
 - `ls [PATH]` — list the specified directory or the current one. Directories end in `/`.
@@ -181,6 +196,17 @@ is no expansion, redirection, or piping on the server.
 - `pull REMOTE [LOCAL]` — download a file from the server to the client.
 - `push LOCAL [REMOTE]` — upload a file from the client to the server.
 - `exit` or `quit` — leave the interactive client locally. These are not HTTP commands.
+
+### Server diagnostics
+
+`asshd` looks up `dotnet` and `gcc` in absolute directories on its own
+`PATH` at startup. If a tool is missing, check the server account's `PATH`
+and restart `asshd` after installing it. Keep these directories trusted.
+Only the two exact options above are supported. Each request runs the tool
+without `ASSH_PASSWORD`, outside the session directory, so `cd` does not
+select a different SDK or executable. These are host reports even with
+`--root`. Combined stdout and stderr must be UTF-8 text of at most 64 KiB.
+The server stops a diagnostic after eight seconds.
 
 ### Binary file transfers
 

@@ -26,9 +26,9 @@ def free_port():
 
 
 @contextmanager
-def background(args, cwd, greeting):
-    with subprocess.Popen(args, cwd=cwd, env=ENV, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, text=True) as child:
+def background(args, cwd, greeting, env=ENV):
+    with subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as child:
         try:
             if not select.select([child.stdout], [], [], 10)[0]:
                 raise TimeoutError(f"Waiting for {args[0]}")
@@ -59,7 +59,7 @@ class Smoke(unittest.TestCase):
                                 env=env, input=lines, capture_output=True, text=True,
                                 timeout=10)
         self.assertEqual(result.returncode, code, (args, result.stderr))
-        return result.stdout.rstrip("\n")
+        return (result.stderr if code else result.stdout).rstrip("\n")
 
     def test_requires_password(self):
         env = ENV.copy()
@@ -69,6 +69,54 @@ class Smoke(unittest.TestCase):
                                     input=b"piped input\n", capture_output=True, timeout=5)
             self.assertEqual(result.returncode, 2)
             self.assertIn(b"ASSH_PASSWORD", result.stderr)
+
+    def test_diagnostics_and_server_log(self):
+        # Fixed local stand-ins keep the tests independent of installed SDKs.
+        tools = self.remote.parent / "test tools"
+        tools.mkdir()
+        for name in ("dotnet", "gcc"):
+            tool = tools / name
+            tool.write_text('#!/bin/sh\n[ -z "${ASSH_PASSWORD+x}" ] || exit 1\n'
+                            'echo "${0##*/} received $*"\n')
+            tool.chmod(0o700)
+        self.mode = []
+        with background(self.server, self.remote, "password required",
+                        env=dict(ENV, PATH=str(tools))) as server:
+            self.cli("pwd", env=dict(ENV, ASSH_PASSWORD="incorrect-login"), code=1)
+            shell = self.cli(lines="dotnet --info\ngcc --version\nexit\n")
+            self.assertIn("dotnet received --info", shell)
+            self.assertIn("gcc received --version", shell)
+            self.assertEqual(self.cli("exec", "gcc", "--version"), "gcc received --version")
+            self.cli("dotnet", "--info", "extra", code=2)
+            self.cli("gcc", "--version;", "echo", "extra", code=2)
+            self.cli("unknown", code=2)
+            self.cli("pull", "missing", code=2)
+            self.cli("cat", "some files/note.txt")
+            server.terminate()
+            log, _ = server.communicate(timeout=5)
+            self.assertIn("authentication failed", log)
+            self.assertNotIn("incorrect-login", log)
+            self.assertNotIn(ENV["ASSH_PASSWORD"], log)
+            self.assertIn("asshd> dotnet --info\nasshd> gcc --version\n", log)
+            self.assertIn("asshd> unknown\nasshd: Unsupported command", log)
+            self.assertIn("asshd> pull missing\nasshd: Cannot open remote file", log)
+            self.assertNotIn("gcc received", log)
+            self.assertNotIn("one\ntwo", log)
+
+        (tools / "gcc").write_text("#!/bin/sh\necho 'tool failed' >&2\nexit 1\n")
+        (tools / "dotnet").write_text("#!/bin/sh\nprintf '%65537s' x\n")
+        with background(self.server, self.remote, "password required",
+                        env=dict(ENV, PATH=str(tools))):
+            self.assertEqual(self.cli("gcc", "--version", code=2), "tool failed")
+            self.assertIn("exceeds 64 KiB", self.cli("dotnet", "--info", code=2))
+            self.assertEqual(self.cli("echo", "ready"), "ready")
+
+        with background(self.server, self.remote, "password required",
+                        env=dict(ENV, PATH=".")) as server:
+            self.cli("gcc", "--version", code=2)
+            server.terminate()
+            log, _ = server.communicate(timeout=5)
+            self.assertIn("gcc not found on the server's PATH", log)
 
     def test_terminal_password(self):
         master, terminal = os.openpty()

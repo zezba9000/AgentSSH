@@ -12,21 +12,34 @@ static void serve(Connection *client, const char *password, int encrypt, const c
     static char output[OUTPUT_MAX + 1];
 
     if (!net_timeout(client, 10000) || !server_handshake(client, password, encrypt) ||
-        !net_timeout(client, 0)) return;
+        !net_timeout(client, 0)) {
+        fputs("asshd: Connection setup or authentication failed.\n", stderr);
+        return;
+    }
     session.encrypted = client->encrypted;
     strcpy(session.cwd, start);
     while (read_line(client, command, sizeof(command))) {
         int ok;
         if (!valid_line(command)) {
-            if (!send_reply(client, 0, "Expected one UTF-8 command.")) break;
-            continue;
+            strcpy(output, "Expected one UTF-8 command.");
+            ok = 0;
+        } else {
+            printf("asshd> %s\n", command);
+            fflush(stdout);
+            if (!strncmp(command, "pull ", 5) || !strncmp(command, "push ", 5))
+                ok = server_transfer(client, session.cwd, command, output);
+            else
+                ok = execute(&session, command, output);
         }
-        if (!strncmp(command, "pull ", 5) || !strncmp(command, "push ", 5)) {
-            if (!server_transfer(client, session.cwd, command)) break;
-            continue;
+        if (ok < 0) {
+            fputs("asshd: File transfer interrupted or invalid transfer data.\n", stderr);
+            break;
         }
-        ok = execute(&session, command, output);
-        if (!send_reply(client, ok, output)) break;
+        if (!ok) fprintf(stderr, "asshd: %s\n", output);
+        if (!send_reply(client, ok, output)) {
+            fputs("asshd: Failed to send reply.\n", stderr);
+            break;
+        }
     }
 }
 
@@ -74,6 +87,7 @@ int main(int argc, char **argv)
     }
     password = read_password("Set AgentSSH server password: ");
     if (!password) return 2;
+    init_diagnostics();
     if (!net_init()) return 1;
     if (!net_listen(&listener, address, port)) {
         fprintf(stderr, "Cannot listen on %s:%s.\n", address, port);

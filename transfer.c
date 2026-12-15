@@ -49,29 +49,33 @@ static int receive_file(Connection *c, TransferFile *file, uint64_t *total)
 
 /* The client sends only the remote path. A normal error reply before READY
  * means neither peer should enter binary mode. */
-int server_transfer(Connection *client, const char *cwd, const char *command)
+int server_transfer(Connection *client, const char *cwd, const char *command, char *output)
 {
-    char path[PATH_CAP], message[80];
+    char path[PATH_CAP];
     int push = !strncmp(command, "push ", 5);
     TransferFile *file;
     uint64_t total = 0;
     int ok;
-    if (!command[5] || !fs_resolve(cwd, command + 5, path))
-        return send_reply(client, 0, "Invalid remote path.");
+    if (!command[5] || !fs_resolve(cwd, command + 5, path)) {
+        strcpy(output, "Invalid remote path.");
+        return 0;
+    }
     file = fs_open_transfer(path, push);
-    if (!file)
-        return send_reply(client, 0, push ? "Cannot create remote file. Use a new filename."
-                                          : "Cannot open remote file for reading.");
+    if (!file) {
+        strcpy(output, push ? "Cannot create remote file. Use a new filename."
+                            : "Cannot open remote file for reading.");
+        return 0;
+    }
     if (!send_reply(client, 1, "READY")) {
         fs_finish(file, 0);
-        return 0;
+        return -1;
     }
     ok = push ? receive_file(client, file, &total) : send_file(client, file, &total);
     if (!fs_finish(file, ok == 1) && ok == 1) ok = 0;
-    if (ok < 0) return 0;
-    if (!ok) return send_reply(client, 0, "File transfer failed.");
-    summary(message, push, total);
-    return send_reply(client, 1, message);
+    if (ok < 0) return -1;
+    if (!ok) strcpy(output, "File transfer failed.");
+    else summary(output, push, total);
+    return ok;
 }
 
 /* Quotes group spaces, not escape sequences. Windows backslashes are literal. */

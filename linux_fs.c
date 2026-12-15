@@ -23,7 +23,7 @@ int fs_init(const char *root, char *start)
         root_fd = -1;
     }
     if (!root) return getcwd(start, PATH_CAP) && valid_line(start);
-    root_fd = open(root, DIR_FLAGS);
+    root_fd = open(root, DIR_FLAGS | O_CLOEXEC);
     if (root_fd < 0) return 0;
     strcpy(start, "/");
     return 1;
