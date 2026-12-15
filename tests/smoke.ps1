@@ -52,7 +52,7 @@ function Read-Log($child) {
 }
 
 function Client($command, $code = 0, $lines = '', $clientMode = $mode) {
-    $child = Start-Child 'assh.exe' "$clientMode -p $port 127.0.0.1 $command" $localDir
+    $child = Start-Child 'assh.exe' "127.0.0.1 $clientMode -p $port $command" $localDir
     try {
         $output = $child.StandardOutput.ReadToEndAsync()
         $bytes = [Text.Encoding]::UTF8.GetBytes($lines)
@@ -159,7 +159,7 @@ try {
     Check ((Client "echo $long") -ceq $long) 'maximum command across record boundary'
     $httpPort = Free-Port
     $url = "http://127.0.0.1:$httpPort"
-    $api = Start-Child 'assh.exe' "-p $port $mode --http $httpPort 127.0.0.1"
+    $api = Start-Child 'assh.exe' "127.0.0.1 -p $port $mode --http $httpPort"
     Check ((Read-Log $api).Contains($url)) 'navigation HTTP startup'
     Check ((Post '{"command":"cd ../"}') -eq $parent) 'HTTP parent directory'
     Check ((Post (@{command="cd $otherDrive"} | ConvertTo-Json)) -eq $otherDrive.Replace('\', '/')) 'HTTP drive root'
@@ -221,7 +221,7 @@ try {
 
     $httpPort = Free-Port
     $url = "http://127.0.0.1:$httpPort"
-    $api = Start-Child 'assh.exe' "-p $port $mode --http $httpPort 127.0.0.1" $localDir
+    $api = Start-Child 'assh.exe' "127.0.0.1 -p $port $mode --http $httpPort" $localDir
     Check ((Read-Log $api).Contains($url)) 'HTTP startup'
     Check ((Invoke-RestMethod "$url/status" -TimeoutSec 5).output -match "encryption=$algorithm ") 'GET status'
     Check ((Read-Log $api) -ceq 'assh> status') 'HTTP command visible at prompt'

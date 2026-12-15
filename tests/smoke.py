@@ -52,11 +52,11 @@ class Smoke(unittest.TestCase):
         (self.remote / "some files/note.txt").write_bytes(b"one\r\ntwo")
         self.port = free_port()
         self.server = [DIST / "asshd", "--bind", HOST, "-p", self.port]
-        self.client = [DIST / "assh", "-p", self.port]
+        self.client = [DIST / "assh", HOST, "-p", self.port]
 
     def cli(self, *args, code=0, lines="", env=ENV, mode=None):
         flags = self.mode if mode is None else mode
-        result = subprocess.run([*self.client, *flags, HOST, *args], cwd=self.local,
+        result = subprocess.run([*self.client, *flags, *args], cwd=self.local,
                                 env=env, input=lines, capture_output=True, text=True,
                                 timeout=10)
         self.assertEqual(result.returncode, code, (args, result.stderr))
@@ -83,6 +83,13 @@ class Smoke(unittest.TestCase):
             self.assertEqual(self.cli("pwd | tr a-z A-Z; echo ${ASSH_PASSWORD-unset}"),
                              f"{str(self.remote).upper()}\nunset")
             self.assertEqual(self.cli("exec", "echo", "$((6 * 7))"), "42")
+            # HOST comes first. Options after the command belong to the command.
+            self.assertEqual(self.cli("printf", "%s", "-p", "--encrypt"), "-p--encrypt")
+            for wrong in (["-p", self.port, HOST, "pwd"], [HOST, "--encypt", "pwd"]):
+                result = subprocess.run([DIST / "assh", *wrong], env=ENV, capture_output=True,
+                                        stdin=subprocess.DEVNULL, timeout=5)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(b"Usage: assh HOST", result.stdout)
             self.assertEqual(self.cli("echo", "plain text"), "plain text")
             shell = self.cli(lines="cd link\npwd\necho data > made.txt\ncat made.txt\n"
                                    "cd .. && ls -d real\nls -d .\ncd '../some files'\nexit\n")
@@ -101,7 +108,7 @@ class Smoke(unittest.TestCase):
             self.cli("cat", "some files/note.txt")
 
             # A client that leaves stops its command and frees the server.
-            with subprocess.Popen([*self.client, HOST, "echo $$ > pid; exec sleep 60"],
+            with subprocess.Popen([*self.client, "echo $$ > pid; exec sleep 60"],
                                   cwd=self.local, env=ENV, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL) as client:
                 try:
@@ -149,7 +156,7 @@ class Smoke(unittest.TestCase):
         del env["ASSH_PASSWORD"]
         with background(self.server, self.remote, "password required"):
             for interrupt in (False, True):
-                with subprocess.Popen([*self.client, HOST, "pwd"], stdin=terminal,
+                with subprocess.Popen([*self.client, "pwd"], stdin=terminal,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       env=env) as client:
                     try:
@@ -218,7 +225,7 @@ class Smoke(unittest.TestCase):
 
     def check_http(self, algorithm):
         port = free_port()
-        args = [*self.client, *self.mode, "--http", port, HOST]
+        args = [*self.client, *self.mode, "--http", port]
 
         def request(command=None):
             conn = HTTPConnection(HOST, int(port), timeout=5)

@@ -132,9 +132,14 @@ For transfers, the server sees only the remote path.
 
 ```text
 asshd [--encrypt] [-p PORT] [--bind IPv4] [--root DIRECTORY] [--no-exec]
-assh  [--encrypt] [-p PORT] HOST [COMMAND [ARG ...]]
-assh  [--encrypt] [-p PORT] --http HTTP_PORT HOST
+assh  HOST [--encrypt] [-p PORT] [COMMAND [ARG ...]]
+assh  HOST [--encrypt] [-p PORT] --http HTTP_PORT
 ```
+
+- For `assh`, `HOST` always comes first, followed by any options and then the
+  command. Everything from the first word that is not an option belongs to the
+  remote command, so `assh 192.168.1.20 --encrypt ls -la` sends `ls -la`.
+  A command that itself starts with `-` needs the `exec` prefix.
 
 - `--encrypt` requires the encrypted transport. Set it on both peers or neither.
 - `-p PORT` selects the AgentSSH TCP port on either side (default `2222`).
@@ -175,8 +180,8 @@ From `dist\`, start the server in one terminal:
 In another terminal, use the same password and check the connection:
 
 ```powershell
-.\assh.exe --encrypt 127.0.0.1 status
-.\assh.exe --encrypt 127.0.0.1
+.\assh.exe 127.0.0.1 --encrypt status
+.\assh.exe 127.0.0.1 --encrypt
 ```
 
 `status` reports `encryption=chacha20-hmac-sha256` instead of `encryption=none`.
@@ -325,14 +330,14 @@ The path checks are not an OS sandbox; use a trusted, stable tree.
 With `asshd` running and no other client connected, start the bridge:
 
 ```powershell
-.\dist\assh.exe --http 8080 127.0.0.1
+.\dist\assh.exe 127.0.0.1 --http 8080
 ```
 
 The client listens only on `127.0.0.1:8080`. **Any local process can use the
 connected session** while the bridge runs. There is no separate HTTP password.
 This includes initiating transfers that read or create files on the client
 as the user running `assh`. Only enable the bridge on a trusted machine.
-For an encrypted AgentSSH server use `.\dist\assh.exe --encrypt --http 8080 127.0.0.1`.
+For an encrypted AgentSSH server use `.\dist\assh.exe 127.0.0.1 --encrypt --http 8080`.
 This protects only the connection to `asshd`; the loopback API is still HTTP.
 All requests share the same working directory and run sequentially. The client
 prints every forwarded command as `assh> COMMAND` followed by the result.

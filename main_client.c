@@ -85,8 +85,9 @@ static int join_args(int argc, char **argv, char *command)
 
 static void usage(void)
 {
-    puts("Usage: assh [--encrypt] [-p PORT] HOST [COMMAND [ARG ...]]\n"
-         "       assh [--encrypt] [-p PORT] --http HTTP_PORT HOST\n"
+    puts("Usage: assh HOST [--encrypt] [-p PORT] [COMMAND [ARG ...]]\n"
+         "       assh HOST [--encrypt] [-p PORT] --http HTTP_PORT\n"
+         "HOST comes first. Options follow it, then the command.\n"
          "Files: pull REMOTE [LOCAL] or push LOCAL [REMOTE] (new files only).\n"
          "Default port " ASSH_PORT ". Omit COMMAND to enter the portable shell.\n"
          "Password required: enter it when prompted or set ASSH_PASSWORD.\n"
@@ -99,7 +100,18 @@ int main(int argc, char **argv)
     const char *password;
     char command[COMMAND_MAX + 1] = "";
     Connection server;
-    int i = 1, result = 1, encrypt = 0;
+    int i = 2, result = 1, encrypt = 0;
+    if (argc > 1 && !strcmp(argv[1], "--help")) {
+        usage();
+        return 0;
+    }
+    if (argc < 2 || argv[1][0] == '-') {
+        usage();
+        return 2;
+    }
+    host = argv[1];
+    /* Options follow HOST. The first other word starts the remote command, so
+     * its own options pass through. A misspelled option is never sent as one. */
     while (i < argc && argv[i][0] == '-') {
         if (!strcmp(argv[i], "--help")) {
             usage();
@@ -116,12 +128,10 @@ int main(int argc, char **argv)
         }
         ++i;
     }
-    if (i == argc || !valid_port(port) ||
-        (http_port && (!valid_port(http_port) || i + 1 != argc))) {
+    if (!valid_port(port) || (http_port && (!valid_port(http_port) || i != argc))) {
         usage();
         return 2;
     }
-    host = argv[i++];
     if (i < argc && !join_args(argc - i, argv + i, command)) {
         fputs("Expected one UTF-8 command, at most 4096 bytes.\n", stderr);
         return 2;
