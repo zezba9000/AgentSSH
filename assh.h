@@ -98,9 +98,14 @@ typedef struct {
 } Session;
 
 /* No explicit root: start at the host working directory. Adapters resolve
- * paths relative to each session, never by changing the process directory. */
+ * paths relative to each session, never by changing the process directory.
+ * A session path is written the way the host writes paths, such as /home/me
+ * or C:\Users\me. Only the adapter reads its parts: shared code passes it on
+ * whole, and the os command tells a client which notation to expect. */
 int fs_init(const char *root, char *start);
 int fs_resolve(const char *cwd, const char *arg, char *path);
+/* The path of one entry that fs_list reported in directory. */
+int fs_child(const char *directory, const char *name, char *path);
 int fs_directory(const char *path);
 int fs_list(const char *path, char *output);
 int fs_cat(const char *path, char *output);
@@ -116,6 +121,10 @@ int host_exec(Connection *client, const char *cwd, const char *command, char *ou
 /* Resolve a directory as the host shell would, following links and expanding
  * ~ (Linux) or %VARIABLES% (Windows). Used when fs_directory rejects a path. */
 int host_chdir(const char *cwd, const char *arg, char *path);
+/* The os command: describe the server's system as name=value lines, so a
+ * client knows which commands and path notation it accepts. */
+#define OS_FORMAT "os=%s\nname=%s\nversion=%s\narch=%s\nshell=%s\nseparator=%s"
+int host_os(char *output);
 
 /* Shared by the host_exec adapters. Sends output to the client as text,
  * holding back a UTF-8 character that is split across two reads. */

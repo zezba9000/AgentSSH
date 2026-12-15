@@ -45,7 +45,7 @@ static WCHAR *child_environment(void)
     return copy;
 }
 
-/* The session path is C:/dir. Windows APIs here need C:\dir. */
+/* A typed path may use / as a separator. Windows APIs here need C:\dir. */
 static int native_path(const char *path, WCHAR *native)
 {
     WCHAR *p;
@@ -270,7 +270,7 @@ int host_chdir(const char *cwd, const char *arg, char *path)
 {
     WCHAR base[PATH_CAP], typed[PATH_CAP], input[PATH_CAP];
     WCHAR joined[2 * PATH_CAP + 2], full[PATH_CAP];
-    DWORD n, attr, i;
+    DWORD n, attr;
     if (!native_path(cwd, base) || !native_path(arg, typed)) return 0;
     n = ExpandEnvironmentStringsW(typed, input, PATH_CAP);
     if (!n || n > PATH_CAP) return 0;
@@ -294,9 +294,34 @@ int host_chdir(const char *cwd, const char *arg, char *path)
     if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_DIRECTORY)) return 0;
     while (n > 3 && full[n - 1] == L'\\') full[--n] = L'\0';
     if (full[0] >= L'a' && full[0] <= L'z') full[0] = (WCHAR)(full[0] - L'a' + L'A');
-    for (i = 0; i < n; ++i) {
-        if (full[i] == L'\\') full[i] = L'/';
-    }
     return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, full, -1,
                                path, PATH_CAP, NULL, NULL) && valid_line(path);
+}
+
+int host_os(char *output)
+{
+    typedef LONG (WINAPI *VersionCall)(OSVERSIONINFOEXW *);
+    OSVERSIONINFOEXW info = {0};
+    SYSTEM_INFO cpu;
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    /* GetVersionEx reports Windows 8 to a program without a matching
+     * manifest. RtlGetVersion reports the installed version. */
+    VersionCall get = ntdll ? (VersionCall)(void (*)(void))GetProcAddress(ntdll, "RtlGetVersion")
+                            : NULL;
+    const char *name = "Windows", *arch = "unknown";
+    char number[48];
+    info.dwOSVersionInfoSize = sizeof(info);
+    if (!get || get(&info)) return 0;
+    /* Windows 11 kept major version 10 and is told apart by its build. */
+    if (info.wProductType != VER_NT_WORKSTATION) name = "Windows Server";
+    else if (info.dwMajorVersion == 10)
+        name = info.dwBuildNumber >= 22000 ? "Windows 11" : "Windows 10";
+    GetNativeSystemInfo(&cpu);
+    if (cpu.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64) arch = "x64";
+    else if (cpu.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_ARM64) arch = "arm64";
+    else if (cpu.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL) arch = "x86";
+    snprintf(number, sizeof(number), "%lu.%lu.%lu", (unsigned long)info.dwMajorVersion,
+             (unsigned long)info.dwMinorVersion, (unsigned long)info.dwBuildNumber);
+    snprintf(output, OUTPUT_MAX + 1, OS_FORMAT, "windows", name, number, arch, "cmd.exe", "\\");
+    return 1;
 }

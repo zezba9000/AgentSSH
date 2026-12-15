@@ -91,7 +91,7 @@ At `assh>` type commands for the server. For example:
 
 ```text
 assh> pwd
-E:/Dev/AgentSSH
+E:\Dev\AgentSSH
 assh> ls tests
 crypto_test.c
 smoke.ps1
@@ -99,7 +99,7 @@ smoke.py
 assh> gcc --version
 gcc (GCC) 15.2.0
 assh> cd tests
-E:/Dev/AgentSSH/tests
+E:\Dev\AgentSSH\tests
 assh> git status --short
 assh> exit
 ```
@@ -206,14 +206,18 @@ command. Commands are case-sensitive.
 
 - `help` — list server commands.
 - `status` — report protocol version, encryption, file access and `exec=on` or `exec=off`.
+- `os` — describe the server's operating system. See [Asking which system the server runs](#asking-which-system-the-server-runs).
 - `shell` — start an interactive session when used as the CLI command.
   Inside a session or via HTTP, return the shell greeting.
 - `exec COMMAND` — run a command. The prefix is optional: `exec make` and `make` are the same.
 - `echo [TEXT]` — return the rest of the line as text.
 - `date` — return the server's UTC time, e.g. `2026-12-11T21:00:00Z`.
-- `pwd` — show the session directory using forward slashes.
-- `cd [PATH]` — change the session directory; no path resets it to `/`.
-- `ls [PATH]` — list the specified directory or the current one. Directories end in `/`.
+- `pwd` — show the session directory, written the way the server's system
+  writes paths: `/home/me` on Linux, `C:\Users\me` on Windows.
+- `cd [PATH]` — change the session directory and show it; no path goes to the
+  root. `cd ..` goes up one level on every system.
+- `ls [PATH]` — list the specified directory or the current one, one name per
+  line. A directory ends in `/` on every system.
 - `cat PATH` — return a UTF-8 text file up to 64 KiB, not binary data.
 - `pull [-f] [-r] REMOTE [LOCAL]` — download a file from the server to the client.
 - `push [-f] [-r] LOCAL [REMOTE]` — upload a file from the client to the server.
@@ -319,6 +323,34 @@ A directory copy stops at the first file that fails and names it. The files
 copied before it stay. Both options need an `asshd` that reports
 `transfers=pull,push,replace,tree` in `status`.
 
+### Asking which system the server runs
+
+Paths and host commands belong to the server's own system, and AgentSSH does
+not translate them. `os` tells a client what it is talking to before it
+forms either:
+
+```text
+assh> os
+os=windows
+name=Windows 11
+version=10.0.26100
+arch=x64
+shell=cmd.exe
+separator=\
+```
+
+Each line is `name=value`, and a value can contain spaces. `os` is the kind
+of system (`linux` or `windows`), `name` and `version` identify the
+installation (on Linux the distribution and the kernel release), `arch` is
+the processor, `shell` is the program that runs host commands, and
+`separator` is the character between the parts of a path. `os` also works
+with `--root` and `--no-exec`.
+
+The portable commands are enough to move around any server without knowing
+its notation: `pwd`, `cd NAME`, `cd ..` and `ls` behave the same everywhere,
+and a path shown by `pwd` or `cd` can be given back to `cd`, `ls`, `cat`,
+`pull` and `push` as it is.
+
 ### Navigating Linux paths
 
 Use `/` to separate path components. Sessions start in the server's working
@@ -331,18 +363,21 @@ Transfers require a filesystem supporting `RENAME_NOREPLACE`.
 
 ### Navigating Windows paths
 
-`cd`, `ls`, and `cat` accept both `/` and `\` as separators. The rest of the
-line is the path, so type `cd some files` without quotes at the prompt.
-`cd ../` goes up one level, including above the launch directory. `cd C:\`
-or `cd C:/` switches to the root of C:. `/` means the current drive root.
-At a drive root, `cd ..` stays there.
+The server shows Windows paths as Windows writes them, such as
+`C:\Users\me`, so they can be used in host commands like `dir` and `type`.
+`cd`, `ls`, `cat`, `pull` and `push` accept `/` as a separator too, as most of
+Windows does. The rest of the line is the path, so type `cd some files`
+without quotes at the prompt. `cd ..\` goes up one level, including above the
+launch directory. `cd C:\` or `cd C:/` switches to the root of C:. `\` or `/`
+alone means the current drive root. At a drive root, `cd ..` stays there.
 
 Each new connection starts fresh. Use the shell or the HTTP bridge to keep
-the working directory between commands. In JSON, prefer forward slashes
-(`{"command":"cd C:/"}`) or escape backslashes (`{"command":"cd C:\\"}`).
+the working directory between commands. In JSON a backslash is written
+twice, in requests and in replies: `{"command":"cd C:\\Users"}` returns
+`{"ok":true,"output":"C:\\Users"}`. A JSON library does this for you.
 
-With `--root`, `/` means the specified directory. Drive paths and attempts
-to move above `/` are rejected. In either mode, the portable file commands
+With `--root`, `\` means the specified directory. Drive paths and attempts
+to move above it are rejected. In either mode, the portable file commands
 and transfers do not support network shares, device paths, alternate data
 streams or reparse points such as junctions. Without `--root` or `--no-exec`,
 `cd` can still enter a junction or a `%VARIABLE%` path on a local drive, and

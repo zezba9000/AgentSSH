@@ -27,14 +27,24 @@ The shared C code targets C11 or earlier. Supported builds are Windows 11 x64 wi
 
 The server requires a single nonempty shared password. Both programs use `ASSH_PASSWORD` or prompt without echo on a console. Authenticate once per connection before accepting commands. There is no passwordless mode, user database, or public-key authentication.
 
-After login, `ls`, `cd`, and `cat` work without special configuration. Sessions start in the server's working directory and can navigate local drives by default. Windows accepts both slash styles and returns canonical paths such as `C:/Users`. Only an explicit `--root` limits navigation to one tree with a virtual `/`.
+After login, `ls`, `cd`, and `cat` work without special configuration. Sessions start in the server's working directory and can navigate local drives by default. Only an explicit `--root` limits navigation to one tree with a virtual root.
+
+## Native paths
+
+Every server uses its own system's path notation: `/home/me` on Linux, `C:\Users\me` on Windows, and whatever a future retro port's system uses. Do not emulate another system's paths. A translated path cannot be pasted into a host command, and a notation such as POSIX cannot express every system's volumes and names.
+
+- The platform filesystem adapter (`fs_resolve` and friends) owns the notation. Code outside the adapter passes a session path on whole and never splits or joins it. It asks the adapter instead, e.g. `fs_child` for an entry of a directory. The client cannot ask the server's adapter, so for a remote path `paths` and `join` in `transfer.c` treat `/` and `\` as separators and join a child name with `/`, which both current servers accept. A port whose system does not must change those two functions.
+- The portable commands are the generic way to navigate: `pwd`, `cd NAME`, `cd ..`, `cd` with no path for the root, and `ls`. A path that `pwd` or `cd` returns is valid input to `cd`, `ls`, `cat`, `pull` and `push`. The `ls` listing is one name per line with `/` after a directory on every host. That is a listing format, not a path, and `pull -r` relies on it.
+- `pull` and `push` take native paths on both sides.
+- Windows also accepts `/` as a separator in typed paths because Windows itself does. That is not a promise for other ports.
+- The built-in `os` command (`host_os` in the exec adapters, format `OS_FORMAT` in `assh.h`) tells a client which system, shell and separator it is talking to. Add a line there when a client needs to know more about the host.
 
 ## Remote command execution
 
 This is the main purpose of AgentSSH: after the password login, the client (a person or an agent) runs commands on the server as if they were typed at that computer. The user owns both machines and has authenticated, so the server gives the session the same access as the account running `asshd`. Do not restrict this to an allowlist of programs.
 
 - Any line that is not a portable command runs through `host_exec` in the host's own shell (`/bin/sh -c`, `cmd.exe /C`), starting in the session directory. Combined stdout and stderr are sent while the command runs, as `OUT` frames before the final reply. A nonzero exit is an `ERR` reply of `[exit N]`.
-- Portable commands (`help`, `status`, `echo`, `date`, `pwd`, `cd`, `ls`, `cat`, `pull`, `push`) stay built in so they work on every host. `ls`, `cat` and `cd` fall back to the host shell when their argument is not an existing path, and `echo` when its text has shell syntax.
+- Portable commands (`help`, `status`, `os`, `echo`, `date`, `pwd`, `cd`, `ls`, `cat`, `pull`, `push`) stay built in so they work on every host. `ls`, `cat` and `cd` fall back to the host shell when their argument is not an existing path, and `echo` when its text has shell syntax.
 - `cd` on its own line is the only state kept between commands. There is no terminal, input, or time limit. A client disconnect terminates the running command.
 - `--no-exec` turns host commands off. `--root` implies it, since a host command could leave the tree.
 - Never pass `ASSH_PASSWORD` to a child process.
@@ -104,6 +114,7 @@ Client → Server examples (exact wire format TBD):
 - `exec <command>` — run a command on the host and return its output (the prefix is optional)
 - `shell` — interactive shell (if supported on platform)
 - `status` — query agent/server capabilities
+- `os` — describe the server's operating system, shell and path separator
 - `pull [-f] [-r] REMOTE [LOCAL]` and `push [-f] [-r] LOCAL [REMOTE]` — binary transfers of files and directories, to new files unless `-f` is given, respecting the server's `--root`
 - Future: `capability`, agent-specific verbs
 
@@ -114,7 +125,7 @@ The server must understand these even when the underlying OS is not POSIX.
 - Windows x64: `publish_windows_x64.bat test` (MSVC and Windows SDK, PowerShell smoke tests).
 - Linux: `./publish_linux_<target>.sh test` for `x64`, `arm`, `arm64` or `riscv` (RV64). Keep the shared build in `scripts/publish_linux.sh`. Tests require Python 3 and a host able to run the target binaries.
 - Native builds publish the client and server in `dist/`. Linux cross builds use `dist/linux-<architecture>/` and a matching cross compiler. Omit `test` to build only.
-- Keep the required password handshake, default file commands, host command execution, streamed output, concurrent sessions and `-f`/`-r` transfers covered by both smoke suites.
+- Keep the required password handshake, default file commands, native paths, the `os` command, host command execution, streamed output, concurrent sessions and `-f`/`-r` transfers covered by both smoke suites.
 
 ## Coding Guidelines for Agents
 

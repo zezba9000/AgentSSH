@@ -97,6 +97,7 @@ class Smoke(unittest.TestCase):
     def stream(self, command):
         """POST /stream: yields a function that reads the next JSON line."""
         conn = HTTPConnection(HOST, self.http_port, timeout=10)
+        reply = None
         try:
             conn.request("POST", "/stream", json.dumps({"command": command}),
                          {"Content-Type": "application/json"})
@@ -104,6 +105,9 @@ class Smoke(unittest.TestCase):
             self.assertEqual(reply.status, 200)
             yield lambda: json.loads(reply.readline())
         finally:
+            # The reply shares the socket, which stays open until both are closed.
+            if reply:
+                reply.close()
             conn.close()
 
     def test_requires_password(self):
@@ -198,6 +202,7 @@ class Smoke(unittest.TestCase):
         for limit in (["--no-exec"], ["--root", "."]):
             with background([*self.server, *limit], self.remote, "exec=off") as server:
                 self.assertIn(" exec=off", self.cli("status"))
+                self.assertIn("os=linux\n", self.cli("os"))
                 self.assertEqual(self.cli("echo", "$HOME"), "$HOME")
                 self.assertIn("Unsupported command", self.cli("uname", code=2))
                 self.cli("ls", "-la", code=2)
@@ -283,6 +288,12 @@ class Smoke(unittest.TestCase):
             status = self.cli("status")
             self.assertIn(f"encryption={algorithm} ", status)
             self.assertIn(" transfers=pull,push,replace,tree output=stream ", status)
+            # A client asks which system it talks to before it forms commands and paths.
+            system = dict(line.split("=", 1) for line in self.cli("os").split("\n"))
+            self.assertEqual(list(system), ["os", "name", "version", "arch", "shell", "separator"])
+            self.assertEqual((system["os"], system["shell"], system["separator"]),
+                             ("linux", "/bin/sh", "/"))
+            self.assertTrue(system["name"] and system["version"] and system["arch"])
             self.assertEqual(self.cli("pwd"), str(self.remote))
             self.assertEqual(self.cli("cd", ".."), str(self.remote.parent))
             self.assertEqual(self.cli("ls"), "some files/")

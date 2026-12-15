@@ -55,6 +55,12 @@ int fs_resolve(const char *cwd, const char *arg, char *path)
     return 1;
 }
 
+int fs_child(const char *directory, const char *name, char *path)
+{
+    if (!*name || !strcmp(name, ".") || !strcmp(name, "..") || strchr(name, '/')) return 0;
+    return fs_resolve(directory, name, path);
+}
+
 /* Open one component at a time so O_NOFOLLOW applies to every directory.
  * If leaf is requested, stop at the parent and return the final name. */
 static int walk(const char *path, const char **leaf)

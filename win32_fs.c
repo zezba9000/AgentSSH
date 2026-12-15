@@ -32,7 +32,7 @@ static int directory(const WCHAR *name)
 int fs_init(const char *path, char *start)
 {
     WCHAR input[PATH_CAP];
-    DWORD n, i;
+    DWORD n;
     if (path && !*path) return 0;
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path ? path : ".", -1,
                              input, PATH_CAP)) return 0;
@@ -47,11 +47,8 @@ int fs_init(const char *path, char *start)
     }
     if (!directory(root)) return 0;
     if (path) {
-        strcpy(start, "/");
+        strcpy(start, "\\");
     } else {
-        for (i = 4; i < 4 + n; ++i) {
-            if (root[i] == L'\\') root[i] = L'/';
-        }
         if (!WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, root + 4, -1,
                                  start, PATH_CAP, NULL, NULL)) return 0;
         root[0] = L'\0';
@@ -64,8 +61,10 @@ static int separator(char ch)
     return ch == '/' || ch == '\\';
 }
 
-/* Keep a canonical UTF-8 session path: C:/foo normally, /foo with --root.
- * Never use Windows' process-wide current directory for relative paths. */
+/* Keep a canonical UTF-8 session path in Windows' own notation: C:\foo
+ * normally, \foo with --root. A typed path may use / as well, as it may
+ * elsewhere on Windows. Never use the process-wide current directory for
+ * relative paths. */
 int fs_resolve(const char *cwd, const char *arg, char *path)
 {
     size_t base = *root ? 1 : 3;
@@ -75,7 +74,7 @@ int fs_resolve(const char *cwd, const char *arg, char *path)
         char drive = arg[0];
         if (drive >= 'a' && drive <= 'z') drive = (char)(drive - 'a' + 'A');
         if (*root || drive < 'A' || drive > 'Z' || (arg[2] && !separator(arg[2]))) return 0;
-        strcpy(path, "C:/");
+        strcpy(path, "C:\\");
         path[0] = drive;
         arg += 2;
     } else if (separator(*arg)) {
@@ -93,11 +92,11 @@ int fs_resolve(const char *cwd, const char *arg, char *path)
         if (!n) break;
         if (n == 2 && !memcmp(arg, "..", 2)) {
             if (used == base && *root) return 0;
-            while (used > base && path[used - 1] != '/') --used;
+            while (used > base && path[used - 1] != '\\') --used;
             if (used > base) --used;
         } else if (n != 1 || *arg != '.') {
             if (used + (used > base) + n >= PATH_CAP) return 0;
-            if (used > base) path[used++] = '/';
+            if (used > base) path[used++] = '\\';
             memcpy(path + used, arg, n);
             used += n;
         }
@@ -105,6 +104,14 @@ int fs_resolve(const char *cwd, const char *arg, char *path)
     }
     path[used] = '\0';
     return 1;
+}
+
+/* A name from another system's listing may hold characters that are path
+ * syntax here. Such an entry is refused, not read as a path. */
+int fs_child(const char *directory, const char *name, char *path)
+{
+    if (!*name || !strcmp(name, ".") || !strcmp(name, "..") || strpbrk(name, "/\\:")) return 0;
+    return fs_resolve(directory, name, path);
 }
 
 enum Lookup { EXISTING_FILE, EXISTING_DIR, NEW_FILE, ANY_FILE };
@@ -124,13 +131,13 @@ static int lookup(const char *path, WCHAR *name, enum Lookup kind)
         path += 2;
     }
     used = wcslen(name);
-    if (*path != '/' || strpbrk(path, "\\:*?\"<>|") || !directory(name)) return 0;
+    if (*path != '\\' || strpbrk(path, "/:*?\"<>|") || !directory(name)) return 0;
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path + 1, -1,
                              relative, PATH_CAP)) return 0;
     part = relative;
     if (!*part) return kind == EXISTING_DIR;
     while (*part) {
-        WCHAR *end = wcschr(part, L'/');
+        WCHAR *end = wcschr(part, L'\\');
         size_t n;
         DWORD attr;
         if (end) *end = L'\0';
@@ -190,6 +197,7 @@ int fs_list(const char *path, char *output)
         }
         memcpy(output + used, entry, (size_t)bytes - 1);
         used += (size_t)bytes - 1;
+        /* The listing format is the same on every host: a directory ends in /. */
         if (item.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) output[used++] = '/';
         output[used++] = '\n';
     } while (FindNextFileW(search, &item));

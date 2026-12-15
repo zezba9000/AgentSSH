@@ -184,6 +184,8 @@ static int transfer_file(Connection *server, int push, int replace, const char *
     return result;
 }
 
+/* A remote path goes to the server as text. Both separators end a typed
+ * directory, and / joins a name to it on every current server. */
 static int join(char *path, const char *directory, const char *name)
 {
     size_t n = strlen(directory);
@@ -239,7 +241,10 @@ static int transfer_tree(Connection *server, int push, int replace, const char *
         next = entry + n + (entry[n] == '\n');
         entry[n - directory] = '\0';
         if (!*entry) continue;
-        if (!join(from, local, entry) || !join(to, remote, entry)) {
+        if (!fs_child(local, entry, from)) {
+            snprintf(output, PATH_CAP + 40, "Cannot use this name locally. (%s)", entry);
+            result = 0;
+        } else if (!join(to, remote, entry)) {
             strcpy(output, "Path too long.");
             result = 0;
         } else if (directory) {

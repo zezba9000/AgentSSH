@@ -136,7 +136,7 @@ function Test-InterruptedUpload {
         $data = [byte[]](0, 3, 1, 0, 255, 0, 2, 42)
         $stream.Write($data, 0, $data.Length)
     } finally { $tcp.Dispose() }
-    Check ((Client 'pwd') -eq '/') 'server ready after interrupted upload'
+    Check ((Client 'pwd') -eq '\') 'server ready after interrupted upload'
     # The interrupted session is its own process and cleans up as it ends.
     Wait-Until { ![IO.Directory]::GetFiles($temp, '*.part').Length } 'no abandoned server staging files'
     Check (![IO.File]::Exists((Join-Path $temp 'interrupted.bin'))) 'no incomplete upload'
@@ -173,6 +173,9 @@ try {
     $script:password = 'smoke-test'
     Client 'status' 1 -clientMode $otherMode
     Check ((Client 'status') -match "encryption=$algorithm files=read-write transfers=pull,push,replace,tree output=stream exec=on") 'transport and file access'
+    $osInfo = Client 'os'
+    Check ($osInfo -match 'os=windows' -and $osInfo -match 'name=Windows' -and
+        $osInfo -match 'shell=cmd\.exe' -and $osInfo -match 'separator=\\') "os describes the server: $osInfo"
     # Anything that is not a portable command runs in cmd.exe on the server.
     Check ((Client 'echo %CD%') -eq $temp) 'host shell starts in the session directory'
     Check ((Client 'if defined ASSH_PASSWORD (echo leaked) else (echo clean)') -ceq 'clean') 'host shell has no password'
@@ -181,17 +184,19 @@ try {
     $shell = Client 'shell' 0 "cd some files`r`necho %CD%`r`necho made> made.txt`r`ncat made.txt`r`nexit`r`n"
     Check ($shell.Contains("assh> $($sub.FullName)`r`nassh> `r`nassh> made")) "host shell session: $shell"
     Check ((Client 'ls') -eq 'some files/') 'ls uses the server working directory'
-    $start = $temp.Replace('\', '/')
-    $parent = $sub.Parent.Parent.FullName.Replace('\', '/')
+    # Paths are shown the way Windows writes them. Commands accept / as well.
+    $start = $temp
+    $parent = $sub.Parent.Parent.FullName
     $drive = [IO.Path]::GetPathRoot($temp)
     $otherDrive = [IO.Path]::GetPathRoot($dist)
     Check ((Client 'pwd') -eq $start) 'pwd reports the real starting directory'
-    Check ((Client 'cd some files') -eq "$start/some files") 'cd without --root'
+    Check ((Client 'cd some files') -eq "$start\some files") 'cd without --root'
+    Check ((Client "cd $($start.Replace('\', '/'))/some files") -eq "$start\some files") 'cd with forward slashes'
     Check ((Client 'cd ../') -eq $parent) 'parent of the server launch directory'
     $shell = Client 'shell' 0 "cd ../`r`ncd $drive`r`npwd`r`ncd $($sub.FullName)`r`ncat .\note.txt`r`nexit`r`n"
-    $drivePath = $drive.Replace('\', '/')
+    $drivePath = $drive
     Check ($shell.Contains("assh> $parent`r`nassh> $drivePath`r`nassh> $drivePath")) 'parent and Windows drive root'
-    Check ($shell.Contains("assh> $start/some files`r`nassh> one`r`ntwo")) 'absolute path and backslash'
+    Check ($shell.Contains("assh> $start\some files`r`nassh> one`r`ntwo")) 'absolute path and backslash'
     Check ((Client "ls $($sub.FullName)") -eq "made.txt`r`nnote.txt") 'absolute Windows listing'
     Check ((Client 'cat some files/note.txt') -ceq "one`r`ntwo") 'cat without --root'
     Check ((Client 'exec echo Hello world') -ceq 'Hello world') 'portable exec'
@@ -216,7 +221,7 @@ try {
     $apiLog = $api.StandardOutput.ReadToEndAsync()
     $apiErrors = $api.StandardError.ReadToEndAsync()
     Check ((Post '{"command":"cd ../"}') -eq $parent) 'HTTP parent directory'
-    Check ((Post (@{command="cd $otherDrive"} | ConvertTo-Json)) -eq $otherDrive.Replace('\', '/')) 'HTTP drive root'
+    Check ((Post (@{command="cd $otherDrive"} | ConvertTo-Json)) -eq $otherDrive) 'HTTP drive root'
     Check ((Post (@{command="cd $start"} | ConvertTo-Json)) -eq $start) 'HTTP return to starting drive'
     Check ((Post '{"command":"cat some files\\note.txt"}') -ceq "one`r`ntwo") 'HTTP relative path'
     Check ((PostError '{"command":"echo partial& exit 3"}' 422) -ceq "partial`n[exit 3]") 'HTTP host command error'
@@ -225,11 +230,11 @@ try {
         $big.Length -le 65536) 'HTTP reply keeps the newest 64 KiB'
     # A streamed request reports output before the command ends. Meanwhile
     # another request runs on its own session, in the shared directory.
-    Check ((Post '{"command":"cd some files"}') -eq "$start/some files") 'HTTP shared directory'
+    Check ((Post '{"command":"cd some files"}') -eq "$start\some files") 'HTTP shared directory'
     $events = Open-Stream $slowCommand
     $event = Read-Event $events
     Check ($event.output -ceq "first`r`n" -and $null -eq $event.ok) 'HTTP stream output while running'
-    Check ((Post '{"command":"pwd"}') -eq "$start/some files") 'HTTP request during a running one'
+    Check ((Post '{"command":"pwd"}') -eq "$start\some files") 'HTTP request during a running one'
     Check ((Post '{"command":"cd .."}') -eq $start) 'HTTP cd during a running request'
     Check ((Read-Event $events).output -ceq "second`r`n") 'HTTP stream continues'
     $event = Read-Event $events
@@ -261,6 +266,7 @@ try {
     $script:password = 'smoke-test'
     Check ((Client 'ls') -match 'some files/') 'directory listing'
     Check ((Client 'status') -match ' exec=off') 'no host shell with --root'
+    Check ((Client 'os') -match 'os=windows') 'os with --root'
     Client 'ver' 2
     Check ((Client 'echo %CD%') -ceq '%CD%') 'portable echo with --root'
     Check ((Client 'cat limit.txt').Length -eq 65536) 'maximum reply'
@@ -270,8 +276,8 @@ try {
     Client "cd $drive" 2
     Client "cat $($sub.FullName)\note.txt" 2
     $shell = Client 'shell' 0 "cd some files`r`npwd`r`ncat note.txt`r`nexit`r`n"
-    Check ($shell.Contains("assh> /some files`r`nassh> /some files`r`nassh> one`r`ntwo")) "shell session: $shell"
-    Check ((Client 'pwd') -eq '/') 'new session resets directory'
+    Check ($shell.Contains("assh> \some files`r`nassh> \some files`r`nassh> one`r`ntwo")) "shell session: $shell"
+    Check ((Client 'pwd') -eq '\') 'new session resets directory'
 
     # Client and server run in separate directories. Include arbitrary binary
     # bytes, multiple records and more than the 64 KiB text response limit.
@@ -331,7 +337,7 @@ try {
     Check ((Invoke-RestMethod "$url/status" -TimeoutSec 5).output -match "encryption=$algorithm ") 'GET status'
     Check ((Read-Log $api) -ceq 'assh> status') 'HTTP command visible at prompt'
     Check ((Read-Log $api) -match 'transfers=pull,push') 'HTTP output visible'
-    Check ((Post '{"command":"cd some files"}') -eq '/some files') 'HTTP cd'
+    Check ((Post '{"command":"cd some files"}') -eq '\some files') 'HTTP cd'
     Check ((Post '{"command":"cat note.txt"}') -ceq "one`r`ntwo") 'HTTP session and newlines'
     Check ((Post '{"command":"echo \"hi\" \\ \u00e9 \ud83d\ude00"}') -ceq
         ('"hi" \ ' + [char]233 + ' ' + [char]::ConvertFromUtf32(0x1f600))) 'JSON escapes'
@@ -350,7 +356,7 @@ try {
     Post '{"command":"pull \"unclosed"}' 422
     Check (![IO.File]::Exists((Join-Path $localDir 'incomplete.bin'))) 'no partial output'
     Check (![IO.Directory]::GetFiles($localDir, '*.part').Length) 'no abandoned client staging files'
-    Check ((Post '{"command":"pwd"}') -eq '/some files') 'session after errors'
+    Check ((Post '{"command":"pwd"}') -eq '\some files') 'session after errors'
     "AgentSSH smoke tests passed (encryption=$algorithm)."
 } finally {
     if ($events) { $events.tcp.Dispose() }

@@ -9,6 +9,7 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/utsname.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -151,4 +152,35 @@ int host_chdir(const char *cwd, const char *arg, char *path)
     if (ok) strcpy(path, real);
     free(real);
     return ok;
+}
+
+int host_os(char *output)
+{
+    struct utsname host;
+    char line[256], name[sizeof(line)];
+    FILE *release = fopen("/etc/os-release", "r");
+    size_t n;
+    if (uname(&host)) {
+        if (release) fclose(release);
+        return 0;
+    }
+    snprintf(name, sizeof(name), "%s", host.sysname);
+    /* A distribution names itself here, e.g. PRETTY_NAME="Debian GNU/Linux 13". */
+    while (release && fgets(line, sizeof(line), release)) {
+        char *value = line + 12;
+        if (strncmp(line, "PRETTY_NAME=", 12)) continue;
+        value[strcspn(value, "\r\n")] = '\0';
+        n = strlen(value);
+        if (n >= 2 && (*value == '"' || *value == '\'') && value[n - 1] == *value) {
+            value[n - 1] = '\0';
+            ++value;
+        }
+        if (*value) strcpy(name, value);
+        break;
+    }
+    if (release) fclose(release);
+    n = (size_t)snprintf(output, OUTPUT_MAX + 1, OS_FORMAT, "linux", name, host.release,
+                         host.machine, "/bin/sh", "/");
+    make_text(output, &n);
+    return 1;
 }

@@ -7,6 +7,7 @@
 static const char help[] =
     "help             Show this list\n"
     "status           Show protocol and capabilities\n"
+    "os               Describe the server's operating system\n"
     "shell            Show the portable shell greeting\n"
     "exec COMMAND     Run COMMAND (the prefix is optional)\n"
     "echo [TEXT]      Return text\n"
@@ -137,6 +138,9 @@ int execute(Connection *client, Session *session, const char *command, char *out
         strcat(output, " files=read-write transfers=pull,push,replace,tree"
                        " output=stream exec=");
         strcat(output, shell ? "on" : "off");
+        return 1;
+    } else if (!strcmp(verb, "os") && !*arg) {
+        if (!host_os(output)) return error_reply(output, "System description unavailable.");
         return 1;
     } else if (!strcmp(verb, "shell") && !*arg) {
         strcpy(output, "AgentSSH portable shell. Type help for commands, exit to leave.");
