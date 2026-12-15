@@ -152,7 +152,7 @@ try {
     $drivePath = $drive.Replace('\', '/')
     Check ($shell.Contains("assh> $parent`r`nassh> $drivePath`r`nassh> $drivePath")) 'parent and Windows drive root'
     Check ($shell.Contains("assh> $start/some files`r`nassh> one`r`ntwo")) 'absolute path and backslash'
-    Check ((Client "ls $($sub.FullName)") -eq 'note.txt') 'absolute Windows listing'
+    Check ((Client "ls $($sub.FullName)") -eq "made.txt`r`nnote.txt") 'absolute Windows listing'
     Check ((Client 'cat some files/note.txt') -ceq "one`r`ntwo") 'cat without --root'
     Check ((Client 'exec echo Hello world') -ceq 'Hello world') 'portable exec'
     $long = 'a' * 4091
