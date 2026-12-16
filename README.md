@@ -51,6 +51,29 @@ For example, with RISC-V QEMU registered through `binfmt_misc` and a static
 target libc, use `LDFLAGS=-static ./publish_linux_riscv.sh test` to avoid
 needing a target dynamic loader on the host.
 
+### macOS
+
+Use Bash and Apple Clang from the Xcode Command Line Tools. The smoke tests
+also need Python 3. Choose one script for the target CPU:
+
+```sh
+./publish_macos_x64.sh     # x86-64
+./publish_macos_arm64.sh   # Apple silicon
+```
+
+A build for this computer's own CPU uses `cc` and publishes `dist/assh` and
+`dist/asshd`. Run `./dist/asshd --bind 127.0.0.1` in one terminal and
+`./dist/assh 127.0.0.1` in another. A build for the other CPU goes to
+`dist/macos-x64/` or `dist/macos-arm64/`. Clang selects the CPU with
+`-arch`. Set `CC` to use a different compiler.
+
+Append `test` to run the suite, e.g. `./publish_macos_arm64.sh test` on
+Apple silicon. The test host must be able to run the binaries. An Apple
+silicon Mac with Rosetta can run the x64 build.
+
+macOS uses `/` paths and `/bin/sh`, and `os` reports `os=macos`. File
+transfers publish with `RENAME_EXCL`. A replaced file keeps its permissions.
+
 ### Windows
 
 Install Visual Studio or Build Tools with **Desktop development with C++**
@@ -234,7 +257,7 @@ command. Commands are case-sensitive.
 - `echo [TEXT]` — return the rest of the line as text.
 - `date` — return the server's UTC time, e.g. `2026-12-11T21:00:00Z`.
 - `pwd` — show the session directory, written the way the server's system
-  writes paths: `/home/me` on Linux, `C:\Users\me` on Windows.
+  writes paths: `/home/me` on Linux, `/Users/me` on macOS, `C:\Users\me` on Windows.
 - `cd [PATH]` — change the session directory and show it; no path goes to the
   root. `cd ..` goes up one level on every system.
 - `ls [PATH]` — list the specified directory or the current one, one name per
@@ -248,7 +271,7 @@ command. Commands are case-sensitive.
 ### Host commands
 
 Any other command line runs in the server's own shell: `/bin/sh -c` on Linux
-and `cmd.exe /C` on Windows. Pipes, redirection, quoting, variables and
+and macOS, and `cmd.exe /C` on Windows. Pipes, redirection, quoting, variables and
 `&&` work as they do at that computer's terminal:
 
 ```text
@@ -264,7 +287,7 @@ assh> powershell -NoProfile -Command "Get-Process | Select-Object -First 5"
   Start `asshd` from a terminal where the tools you need already work.
 - **Directory.** A command starts in the session directory. Use `cd PATH` on
   its own line to move the session. It follows links, and accepts quotes, `~`
-  on Linux and `%VARIABLES%` on Windows. A `cd` inside a longer command line,
+  on Linux and macOS, and `%VARIABLES%` on Windows. A `cd` inside a longer command line,
   such as `cd build && make`, applies to that line only. Variables set by one
   command are not kept for the next.
 - **Output.** stdout and stderr are combined in order and sent while the
@@ -291,11 +314,11 @@ assh> powershell -NoProfile -Command "Get-Process | Select-Object -First 5"
 - **Background programs.** Send their output somewhere other than the reply,
   e.g. `nohup ./server > server.log 2>&1 &` or
   `start "" /b server.exe > server.log 2>&1`. They keep running after the
-  command returns and after you disconnect. On Linux, a background program
-  that still writes to the reply holds the session until it exits.
+  command returns and after you disconnect. On Linux and macOS, a background
+  program that still writes to the reply holds the session until it exits.
 - **Portable names come first.** `ls`, `cat` and `cd` first try the rest of
   the line as one path. If that is not an existing path, the line goes to the
-  host shell, so `ls -la` and `cat a.txt b.txt` work on Linux. `echo` goes to
+  host shell, so `ls -la` and `cat a.txt b.txt` work on Linux and macOS. `echo` goes to
   the host shell when the text contains shell syntax such as `$`, `>`, `|`,
   `%` or quotes. Use the full name, e.g. `/bin/ls`, to skip the portable
   command. Windows has no `ls` or `cat` program; use `dir` and `type` for
@@ -339,7 +362,7 @@ Options come before the paths and can be combined, e.g. `push -rf build`:
 
 - **`-f` replaces.** Without it a transfer only creates new files and fails
   if the destination exists. With it an existing regular file is replaced,
-  never a directory. On Linux the replaced file keeps its permissions.
+  never a directory. On Linux and macOS the replaced file keeps its permissions.
 - **`-r` copies a directory** with everything below it, including empty
   directories. The destination is the new directory itself: `push -r build
   backup/build`. It may already exist. Files that are already there make the
@@ -374,7 +397,7 @@ separator=\
 ```
 
 Each line is `name=value`, and a value can contain spaces. `os` is the kind
-of system (`linux` or `windows`), `name` and `version` identify the
+of system (`linux`, `macos`, or `windows`), `name` and `version` identify the
 installation (on Linux the distribution and the kernel release), `arch` is
 the processor, `shell` is the program that runs host commands, and
 `separator` is the character between the parts of a path. `os` also works
@@ -393,7 +416,8 @@ move above it are rejected. The portable file commands and transfers work
 with directories and regular files only, and do not follow symbolic links.
 Without `--root` or `--no-exec`, `cd` through a link moves the session to
 the directory it points to. Use a trusted, stable tree.
-Transfers require a filesystem supporting `RENAME_NOREPLACE`.
+Transfers require a filesystem supporting `RENAME_NOREPLACE` on Linux or
+`RENAME_EXCL` on macOS.
 
 ### Navigating Windows paths
 
@@ -562,8 +586,8 @@ A server whose `status` has `output=stream` sends `OUT` frames. A client from
 before they existed cannot read them, so update `assh` together with `asshd`.
 A current client works with either kind of server.
 
-The server serves each connection in its own process: Linux forks, and on
-Windows the listener starts another `asshd.exe` and hands it the socket and
+The server serves each connection in its own process: Linux and macOS fork, and
+on Windows the listener starts another `asshd.exe` and hands it the socket and
 the password through a private pipe. Neither side uses threads. The HTTP
 bridge is one `select`/`poll` loop over its HTTP clients and server sessions.
 
@@ -611,14 +635,14 @@ big-endian. Literal strings are ASCII without a terminating NUL.
 `crypto.c` and `crypto.h` contain all cipher, MAC and key derivation code.
 `transport.c` handles the nonce exchange and record framing. The only
 platform-specific crypto requirement is `random_bytes`, implemented with
-MSVC `rand_s` on Windows and `getrandom` on Linux. Ports must
+MSVC `rand_s` on Windows, `getrandom` on Linux, and `getentropy` on macOS. Ports must
 provide secure random bytes or fail the handshake, never use `rand()` or a
 clock seed. There is no external crypto library.
 
 `protocol.c` handles command framing and validation. `commands.c` implements the
-portable command set and passes other lines to `host_exec`. `win32_*.c` and
-`linux_*.c` implement the platform interfaces in `assh.h`; `*_exec.c` holds
-the host shell adapter. A port without a shell can return an error from
+portable command set and passes other lines to `host_exec`. `win32_*.c`
+implements the Windows interfaces in `assh.h`. `linux_*.c` implements them for
+Linux and macOS. `*_exec.c` holds the host shell adapter. A port without a shell can return an error from
 `host_exec` and keep the portable commands. A port without processes returns
 0 from `host_session` and serves one client at a time. `http.c` is linked
 only into the client and needs `net_wait` (`select` or `poll`).

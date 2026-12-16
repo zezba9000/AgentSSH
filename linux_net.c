@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -54,8 +55,17 @@ int net_listen(Connection *c, const char *address, const char *port)
         inet_pton(AF_INET, address, &addr.sin_addr) != 1) return 0;
     addr.sin_family = AF_INET;
     addr.sin_port = htons((uint16_t)number);
+#ifdef __APPLE__
+    /* Close the listening socket when a host command is executed. */
+    fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0 || fcntl(fd, F_SETFD, FD_CLOEXEC)) {
+        if (fd >= 0) close(fd);
+        return 0;
+    }
+#else
     fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return 0;
+#endif
     if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) ||
         bind(fd, (struct sockaddr *)&addr, sizeof(addr)) || listen(fd, SOMAXCONN)) {
         close(fd);
@@ -69,7 +79,16 @@ int net_accept(Connection *listener, Connection *c)
 {
     int fd;
     do {
+#ifdef __APPLE__
+        fd = accept((int)listener->handle, NULL, NULL);
+        if (fd >= 0 && fcntl(fd, F_SETFD, FD_CLOEXEC)) {
+            close(fd);
+            fd = -1;
+            break;
+        }
+#else
         fd = accept4((int)listener->handle, NULL, NULL, SOCK_CLOEXEC);
+#endif
     } while (fd < 0 && (errno == EINTR || errno == ECONNABORTED));
     return attach(c, fd);
 }

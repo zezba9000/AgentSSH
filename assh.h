@@ -119,7 +119,7 @@ int execute(Connection *client, Session *session, const char *command, char *out
  * which case the command is terminated. */
 int host_exec(Connection *client, const char *cwd, const char *command, char *output);
 /* Resolve a directory as the host shell would, following links and expanding
- * ~ (Linux) or %VARIABLES% (Windows). Used when fs_directory rejects a path. */
+ * ~ (Linux and macOS) or %VARIABLES% (Windows). Used when fs_directory rejects a path. */
 int host_chdir(const char *cwd, const char *arg, char *path);
 /* The os command: describe the server's system as name=value lines, so a
  * client knows which commands and path notation it accepts. */
@@ -141,8 +141,8 @@ void exec_stream(ExecStream *out, const char *data, size_t length);
 int exec_finish(ExecStream *out, unsigned long status, char *output);
 
 /* Server only. Each session runs in its own process where the host has
- * them, so a long command does not hold up other clients: Linux forks and
- * Windows starts another asshd. Returns 1 when another process took the
+ * them, so a long command does not hold up other clients: Linux and macOS
+ * fork, and Windows starts another asshd. Returns 1 when another process took the
  * client, 2 in that process (fork), and 0 when this process must serve the
  * client itself. A port without processes always returns 0 and so handles
  * one session at a time. */

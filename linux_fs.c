@@ -7,10 +7,19 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <sys/stdio.h>
+#endif
 
 #include "assh.h"
 
+/* O_PATH pins a directory without opening it for read. macOS has no O_PATH,
+ * so the directory must be readable. O_NOFOLLOW still rejects a symlink. */
+#ifdef __APPLE__
+#define DIR_FLAGS (O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+#else
 #define DIR_FLAGS (O_PATH | O_DIRECTORY | O_NOFOLLOW)
+#endif
 
 /* Pin the server's explicit root for its lifetime. The client and unrestricted
  * server use absolute paths starting at the host's /. */
@@ -272,10 +281,20 @@ int fs_finish(TransferFile *file, int commit)
     if (dir >= 0) {
         /* Unless replacing, refuse even a destination created after the
          * initial existence check. */
-        if (commit && ok &&
-            (file->replace ? renameat(dir, file->staging, dir, file->target)
-                           : renameat2(dir, file->staging, dir, file->target,
-                                       RENAME_NOREPLACE))) ok = 0;
+        if (commit && ok) {
+            int replaced;
+#ifdef __APPLE__
+            /* RENAME_EXCL refuses an existing destination, as RENAME_NOREPLACE does. */
+            replaced = file->replace ? renameat(dir, file->staging, dir, file->target)
+                                     : renameatx_np(dir, file->staging, dir, file->target,
+                                                    RENAME_EXCL);
+#else
+            replaced = file->replace ? renameat(dir, file->staging, dir, file->target)
+                                     : renameat2(dir, file->staging, dir, file->target,
+                                                 RENAME_NOREPLACE);
+#endif
+            if (replaced) ok = 0;
+        }
         if (!commit || !ok) unlinkat(dir, file->staging, 0);
         close(dir);
     }

@@ -6,7 +6,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <sys/event.h>
+#include <sys/sysctl.h>
+#else
 #include <sys/prctl.h>
+#endif
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
@@ -36,7 +41,17 @@ int host_exec(Connection *client, const char *cwd, const char *command, char *ou
     out.failed = 0;
     /* The listener ignores SIGCHLD. waitpid below needs the default. */
     signal(SIGCHLD, SIG_DFL);
+#ifdef __APPLE__
+    /* macOS has no pipe2. The shell must not keep the pipe open across exec. */
+    if (pipe(pipefd)) return failed(output);
+    if (fcntl(pipefd[0], F_SETFD, FD_CLOEXEC) || fcntl(pipefd[1], F_SETFD, FD_CLOEXEC)) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return failed(output);
+    }
+#else
     if (pipe2(pipefd, O_CLOEXEC)) return failed(output);
+#endif
     child = fork();
     if (child < 0) {
         close(pipefd[0]);
@@ -105,11 +120,44 @@ int host_exec(Connection *client, const char *cwd, const char *command, char *ou
                        output);
 }
 
+#ifdef __APPLE__
+/* Sessions end when the listener does. Linux uses PR_SET_PDEATHSIG. macOS has
+ * no equivalent, so a helper waits until the listener exits and then signals
+ * this session. The helper also exits when the session does, and it must not
+ * hold the client socket or the peer would not see a disconnect. */
+static void watch_parent(int client_fd)
+{
+    pid_t parent = getppid(), self = getpid(), helper = fork();
+    struct kevent change[2];
+    int kq;
+    if (helper != 0) return;
+    if (client_fd >= 0) close(client_fd);
+    if (parent <= 1) {
+        kill(self, SIGTERM);
+        _exit(0);
+    }
+    kq = kqueue();
+    if (kq < 0) _exit(1);
+    EV_SET(&change[0], (uintptr_t)parent, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, NULL);
+    EV_SET(&change[1], (uintptr_t)self, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, NULL);
+    if (kevent(kq, change, 2, NULL, 0, NULL) < 0 || getppid() == 1) {
+        kill(self, SIGTERM);
+        _exit(0);
+    }
+    for (;;) {
+        struct kevent event;
+        int n = kevent(kq, NULL, 0, &event, 1, NULL);
+        if (n < 0 && errno == EINTR) continue;
+        if (n > 0 && (pid_t)event.ident == parent) kill(self, SIGTERM);
+        _exit(0);
+    }
+}
+#endif
+
 /* Like sshd, fork for each client. The child serves it and exits. */
 int host_session(Connection *listener, Connection *client, const char *password)
 {
     pid_t child;
-    (void)client;
     (void)password;
     /* Nobody waits for a finished session, so let the kernel reap it. */
     signal(SIGCHLD, SIG_IGN);
@@ -117,8 +165,13 @@ int host_session(Connection *listener, Connection *client, const char *password)
     if (child < 0) return 0;
     if (child) return 1;
     close((int)listener->handle);
+#ifdef __APPLE__
+    watch_parent((int)client->handle);
+#else
+    (void)client;
     /* Sessions end when the listener does. */
     prctl(PR_SET_PDEATHSIG, SIGTERM);
+#endif
     return 2;
 }
 
@@ -157,13 +210,19 @@ int host_chdir(const char *cwd, const char *arg, char *path)
 int host_os(char *output)
 {
     struct utsname host;
+    size_t n;
+    if (uname(&host)) return 0;
+#ifdef __APPLE__
+    char version[256];
+    size_t len = sizeof(version);
+    version[0] = '\0';
+    if (sysctlbyname("kern.osproductversion", version, &len, NULL, 0) || !version[0])
+        snprintf(version, sizeof(version), "%s", host.release);
+    n = (size_t)snprintf(output, OUTPUT_MAX + 1, OS_FORMAT, "macos", "macOS", version,
+                         host.machine, "/bin/sh", "/");
+#else
     char line[256], name[sizeof(line)];
     FILE *release = fopen("/etc/os-release", "r");
-    size_t n;
-    if (uname(&host)) {
-        if (release) fclose(release);
-        return 0;
-    }
     snprintf(name, sizeof(name), "%s", host.sysname);
     /* A distribution names itself here, e.g. PRETTY_NAME="Debian GNU/Linux 13". */
     while (release && fgets(line, sizeof(line), release)) {
@@ -181,6 +240,7 @@ int host_os(char *output)
     if (release) fclose(release);
     n = (size_t)snprintf(output, OUTPUT_MAX + 1, OS_FORMAT, "linux", name, host.release,
                          host.machine, "/bin/sh", "/");
+#endif
     make_text(output, &n);
     return 1;
 }

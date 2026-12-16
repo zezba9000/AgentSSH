@@ -1,4 +1,4 @@
-"""Linux publish smoke tests. All network traffic stays on loopback."""
+"""Linux and macOS publish smoke tests. All network traffic stays on loopback."""
 
 from contextlib import contextmanager
 from http.client import HTTPConnection
@@ -9,6 +9,7 @@ import select
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import termios
 import threading
@@ -19,6 +20,17 @@ import unittest
 DIST = Path(os.environ.get("ASSH_TEST_DIST", Path(__file__).resolve().parents[1] / "dist"))
 HOST = "127.0.0.1"
 ENV = dict(os.environ, ASSH_PASSWORD="smoke-test")
+SERVER_OS = "macos" if sys.platform == "darwin" else "linux"
+
+
+def process_running(pid):
+    try:
+        os.kill(int(str(pid).strip()), 0)
+    except (ProcessLookupError, ValueError):
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 def free_port():
@@ -179,13 +191,13 @@ class Smoke(unittest.TestCase):
                         if pid.exists() and pid.read_text().strip():
                             break
                         time.sleep(0.05)
-                    command = Path("/proc") / pid.read_text().strip()
-                    self.assertTrue(command.exists())
+                    command = pid.read_text().strip()
+                    self.assertTrue(process_running(command))
                 finally:
                     client.kill()
             self.assertEqual(self.cli("echo", "next"), "next")
             # The session that lost its client is another process.
-            self.wait_until(lambda: not command.exists())
+            self.wait_until(lambda: not process_running(command))
 
             server.terminate()
             log, _ = server.communicate(timeout=5)
@@ -202,7 +214,7 @@ class Smoke(unittest.TestCase):
         for limit in (["--no-exec"], ["--root", "."]):
             with background([*self.server, *limit], self.remote, "exec=off") as server:
                 self.assertIn(" exec=off", self.cli("status"))
-                self.assertIn("os=linux\n", self.cli("os"))
+                self.assertIn(f"os={SERVER_OS}\n", self.cli("os"))
                 self.assertEqual(self.cli("echo", "$HOME"), "$HOME")
                 self.assertIn("Unsupported command", self.cli("uname", code=2))
                 self.cli("ls", "-la", code=2)
@@ -240,9 +252,9 @@ class Smoke(unittest.TestCase):
             # An HTTP client that leaves stops its command.
             with self.stream("echo $$ > pid; echo started; exec sleep 60") as event:
                 self.assertEqual(event(), {"output": "started\n"})
-                command = Path("/proc") / (self.remote / "pid").read_text().strip()
-                self.assertTrue(command.exists())
-            self.wait_until(lambda: not command.exists())
+                command = (self.remote / "pid").read_text().strip()
+                self.assertTrue(process_running(command))
+            self.wait_until(lambda: not process_running(command))
             self.assertEqual(self.http("echo after"), "after")
 
     def test_terminal_password(self):
@@ -292,7 +304,7 @@ class Smoke(unittest.TestCase):
             system = dict(line.split("=", 1) for line in self.cli("os").split("\n"))
             self.assertEqual(list(system), ["os", "name", "version", "arch", "shell", "separator"])
             self.assertEqual((system["os"], system["shell"], system["separator"]),
-                             ("linux", "/bin/sh", "/"))
+                             (SERVER_OS, "/bin/sh", "/"))
             self.assertTrue(system["name"] and system["version"] and system["arch"])
             self.assertEqual(self.cli("pwd"), str(self.remote))
             self.assertEqual(self.cli("cd", ".."), str(self.remote.parent))
