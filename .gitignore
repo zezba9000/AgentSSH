@@ -1,2 +1,18 @@
 /build/
 /dist/
+
+# AgentHost .NET build and test output
+/AgentHost/**/[Bb]in/
+/AgentHost/**/[Oo]bj/
+/AgentHost/**/artifacts/
+/AgentHost/**/TestResults/
+/AgentHost/**/.avalonia-build-tasks/
+
+# AgentHost local IDE settings
+/AgentHost/**/.vs/
+/AgentHost/**/.idea/
+/AgentHost/**/*.user
+/AgentHost/**/*.suo
+/AgentHost/**/*.userosscache
+/AgentHost/**/*.sln.docstates
+/AgentHost/**/*.DotSettings.user
