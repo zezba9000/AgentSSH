@@ -55,11 +55,13 @@ set "FLAGS=/nologo /std:c11 /utf-8 /W4 /O2 /MT /D_CRT_SECURE_NO_WARNINGS /Fo%BUI
 set "LIBS=/link ws2_32.lib /MANIFEST:EMBED /MANIFESTINPUT:utf8.manifest"
 set "COMMON=protocol.c transport.c transfer.c crypto.c win32_net.c win32_fs.c win32_password.c win32_random.c"
 cl %FLAGS% /Fe%DIST%\assh.exe main_client.c http.c %COMMON% %LIBS% || goto failed
-cl %FLAGS% /Fe%DIST%\asshd.exe main_server.c commands.c win32_exec.c %COMMON% %LIBS% || goto failed
+cl %FLAGS% /Fe%DIST%\asshd.exe main_server.c commands.c discovery.c nat.c win32_lan.c win32_exec.c %COMMON% iphlpapi.lib advapi32.lib user32.lib %LIBS% || goto failed
 if /i "%~2"=="test" (
     %DIST%\assh.exe --help >nul 2>&1 || goto foreign
     cl %FLAGS% /Fe%BUILD%\crypto_test.exe tests\crypto_test.c crypto.c || goto failed
     %BUILD%\crypto_test.exe || goto failed
+    cl %FLAGS% /Fe%BUILD%\nat_test.exe tests\nat_test.c nat.c || goto failed
+    %BUILD%\nat_test.exe || goto failed
     set "ASSH_TEST_DIST=%CD%\%DIST%"
     powershell.exe -NoProfile -File tests\smoke.ps1 || goto failed
     powershell.exe -NoProfile -File tests\smoke.ps1 -Encrypt || goto failed

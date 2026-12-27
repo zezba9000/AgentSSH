@@ -14,6 +14,9 @@ including the password. **`asshd` listens on all IPv4 interfaces by default.**
 Use `--bind 127.0.0.1` for local use or an isolated, trusted network for
 remote access. Never reuse a login password or expose the service to the Internet.
 
+[AgentHost](#agenthost-desktop) is the optional C# desktop manager. LAN
+discovery is on by default. Router mapping is off by default.
+
 ## Build and test
 
 The publish scripts build the client and server under `dist/`. Omit `test` for a
@@ -177,7 +180,7 @@ For transfers, the server sees only the remote path.
 ## Options
 
 ```text
-asshd [--encrypt] [-p PORT] [--bind IPv4] [--root DIRECTORY] [--no-exec]
+asshd [--encrypt] [-p PORT] [--bind IPv4] [--root DIRECTORY] [--no-exec] [--no-discovery] [--nat]
 assh  HOST [--encrypt] [-p PORT] [COMMAND [ARG ...]]
 assh  HOST [--encrypt] [-p PORT] --http HTTP_PORT
 ```
@@ -192,6 +195,8 @@ assh  HOST [--encrypt] [-p PORT] --http HTTP_PORT
   `HOST` is an IPv4 address or hostname.
 - `--bind IPv4` selects the server's local address (default `0.0.0.0`, all
   IPv4 interfaces). Use `--bind 127.0.0.1` for loopback only.
+- `--no-discovery` disables the UDP 2222 LAN responder. See [discovery](#lan-discovery-and-nat).
+- `--nat` requests an exact TCP port mapping at startup. Failure is fatal.
 - `--no-exec` turns off host commands. Clients keep the portable commands
   and file transfers. `status` reports `exec=off`.
 - `--root DIRECTORY` restricts file commands to that directory and its
@@ -441,6 +446,110 @@ streams or reparse points such as junctions. Without `--root` or `--no-exec`,
 `cd` can still enter a junction or a `%VARIABLE%` path on a local drive, and
 host commands such as `dir` and `type` work there.
 The path checks are not an OS sandbox; use a trusted, stable tree.
+
+## AgentHost desktop
+
+AgentHost uses Avalonia and .NET 10. Its separate publishing scripts build
+the native programs for the current machine, then put the framework-dependent
+desktop app and a copy of `assh` in `dist/AgentHost/`. The native builds
+remain independent of .NET. Run from the repository root with the .NET SDK
+and the native build tools installed.
+
+| Platform | Publish | Launch |
+| --- | --- | --- |
+| Windows | `.\AgentHost\publish_windows.bat` | `.\dist\AgentHost\AgentHost.exe` |
+| Linux or macOS | `bash AgentHost/publish_unix.sh` | `./dist/AgentHost/AgentHost` |
+
+For development, build the native pair first, then use
+`dotnet run --project AgentHost/AgentHost`. AgentHost looks beside itself
+for the client, then in the checkout's `dist/`. It never searches PATH.
+`dotnet run --project AgentHost/AgentHost.Tests` runs loopback tests with
+the native pair. Leave UDP 2222 on loopback available for those tests.
+
+1. Start each server with its own listening port and the same password and
+   encryption mode for the group. Enable **Broadcast** on AgentHost.
+   It probes each active IPv4 LAN every five seconds. Check device names,
+   addresses and encryption modes before supplying credentials.
+2. Configure the HTTP range start (8082 by default) and select a row to edit its
+   HTTP port. Existing assignments survive range changes. The two service ports
+   and device HTTP ports must be unique. **Delete** removes one row and
+   **Clear** requires confirmation. Deleted LAN entries stay suppressed until
+   Broadcast is toggled or AgentHost restarts. Losing contact never removes a row.
+3. Set **Encrypt** to match the servers. **Start** passes one password to the
+   individual clients through their private process environments. A mismatch
+   with a device's advertised encryption mode is reported in that tab.
+   Interactive tabs accept single-line commands and Up/Down history.
+   **HTTP** launches each client with `--http` and makes its tab read-only.
+   Commands, streamed output and replies appear there as the bridge prints them.
+4. Device settings lock while running. Devices discovered later wait for the
+   next Start. **Stop** ends the managed clients and the directory API.
+   AgentHost saves devices, ports and options to `AgentHost/settings.json`
+   under the user's local application data folder on exit. Passwords and
+   console history are never included.
+
+### Directory API
+
+Start enables a read-only loopback API independently of the HTTP checkbox.
+Use HTTP/1.1 with a matching localhost or 127.0.0.1 Host header and no Origin.
+The listener returns JSON and closes the connection after one request.
+
+- `GET http://127.0.0.1:8080/status` reports running state, HTTP and encryption
+  settings, address selection, device count and connected count.
+- `GET http://127.0.0.1:8080/devices` returns a `devices` array with system
+  details, local and remote IP, target IP, port, last report, NAT and encryption
+  flags, session state and HTTP assignment. `httpUrl` is null unless the
+  bridge has started. Use the individual [client API](#client-http-api)
+  for commands. Connection state tracks the client process and its startup
+  handshake. An idle bridge may detect a lost session only on its next request.
+
+### LAN discovery and NAT
+
+Discovery uses UDP 2222 even when `-p` changes the TCP port. A query is
+`ASSH-DISCOVER/1 ` followed by 32 uppercase hexadecimal digits. The unicast
+reply is a tab-separated UTF-8 datagram containing `ASSH-DEVICE/1`, the
+challenge, local IPv4, port, encryption and NAT flags (0 or 1), RAM bytes,
+system name, OS, CPU and GPU. Zero RAM means unknown. Hardware detection is
+best effort. Linux may report a PCI ID. A device is keyed by system name and
+port within its local or imported list. Use unique names or ports.
+
+Reports are unauthenticated and disclose hardware information to LAN peers.
+The responder checks that the sender is on a directly connected subnet and
+respects the listener address. Use `--no-discovery` on untrusted networks.
+A UDP bind failure warns without preventing normal TCP startup.
+
+Only the server operator can request `--nat`. The listener tries NAT-PMP and
+UPnP IGD on the default IPv4 gateway. It requests a finite lease, renews it
+while running and attempts removal on graceful shutdown. A router assigning
+a different port causes cleanup and startup failure. Routers restricted to
+permanent mappings may fail. Choose different `-p` values for machines sharing
+a gateway. Loopback binding cannot be mapped. No HTTP or discovery port is
+forwarded. Test scripts simulate router replies without creating mappings.
+
+**Exposure warning.** Forwarding can make the server account's command and
+file access reachable outside the LAN. Cleartext mode also transmits the
+password in the clear. Prefer an isolated network or VPN. Neither an accepted
+mapping nor a reported public IP guarantees reachability through firewalls,
+carrier NAT or multiple routers.
+
+### Remote Share and Remote Connect
+
+AgentHost asks the router for its public IPv4 address on startup, falling
+back to an HTTPS request to `api.ipify.org`. The result supplies the remote
+address of locally discovered devices.
+
+**Remote Share** asks for a separate sharing password and uses NATUtils to
+map only its own TCP listener (8081 by default). **Stop Sharing** or closing
+AgentHost releases that mapping. The server's own mappings are independent.
+**Remote Connect** requests a snapshot from the entered host and port.
+Imported rows get local HTTP port assignments and are excluded from subsequent
+shares. Select **Use Remote IP** before Start to use each row's public address
+and the same TCP port. Share never relays commands or supplies login credentials.
+
+The basic AHD1 exchange uses a per-share random salt, PBKDF2-HMAC-SHA256
+(600,000 iterations), two fresh challenges, an HMAC-SHA512 client proof
+and a single AES-256-GCM encrypted JSON response of at most 1 MiB. Use a long,
+random, dedicated password. This custom exchange is unaudited, has no forward
+secrecy and recorded proofs permit offline password guessing.
 
 ## Client HTTP API
 

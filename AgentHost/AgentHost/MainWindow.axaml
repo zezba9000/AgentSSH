@@ -1,9 +1,100 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-        mc:Ignorable="d" d:DesignWidth="800" d:DesignHeight="450"
-        x:Class="AgentHost.MainWindow"
-        Title="AgentHost">
-    Welcome to Avalonia!
+        xmlns:local="using:AgentHost"
+        x:Class="AgentHost.MainWindow" Title="AgentHost"
+        Width="1150" Height="800" MinWidth="1000" MinHeight="660"
+        Background="#10161F" RequestedThemeVariant="Dark" FontSize="14"
+        WindowStartupLocation="CenterScreen">
+  <Window.Styles>
+    <Style Selector="TextBlock"><Setter Property="VerticalAlignment" Value="Center"/></Style>
+    <Style Selector="TextBlock.dim"><Setter Property="Foreground" Value="#A3B3C8"/><Setter Property="FontSize" Value="13"/></Style>
+    <Style Selector="TextBlock.key"><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Foreground" Value="#79E2CB"/></Style>
+    <Style Selector="TextBox.port"><Setter Property="Width" Value="74"/><Setter Property="MaxLength" Value="5"/></Style>
+    <Style Selector="Button"><Setter Property="HorizontalContentAlignment" Value="Center"/><Setter Property="MinWidth" Value="72"/></Style>
+    <Style Selector="Border.panel"><Setter Property="CornerRadius" Value="10"/><Setter Property="Background" Value="#192330"/>
+      <Setter Property="BorderBrush" Value="#2C394B"/><Setter Property="BorderThickness" Value="1"/></Style>
+    <Style Selector="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Padding" Value="10,6"/><Setter Property="Margin" Value="4,1"/></Style>
+    <Style Selector="ListBoxItem TextBlock"><Setter Property="TextTrimming" Value="CharacterEllipsis"/></Style>
+  </Window.Styles>
+  <Grid Margin="22,14" RowDefinitions="Auto,Auto,*,10,1.15*,Auto">
+    <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="18" Margin="0,0,0,14">
+      <Border Background="#74E6C9" CornerRadius="8" Width="36" Height="36">
+        <TextBlock Text="&gt;_" FontSize="18" FontWeight="Bold" Foreground="#102723" HorizontalAlignment="Center"/>
+      </Border>
+      <TextBlock Grid.Column="1" Text="AgentHost" FontSize="23" FontWeight="SemiBold"/>
+      <TextBlock Grid.Column="3" Classes="dim" x:Name="LocalLabel" Text="Local IP   —"/>
+      <TextBlock Grid.Column="4" Classes="dim" x:Name="RemoteLabel" Text="Remote IP   Checking…"/>
+    </Grid>
+    <Border Grid.Row="1" Classes="panel" Padding="14,10" Margin="0,0,0,14">
+      <Grid RowDefinitions="Auto,Auto" RowSpacing="10">
+        <Grid ColumnDefinitions="Auto,Auto,*,Auto" ColumnSpacing="10">
+          <Button x:Name="StartButton" Background="#74E6C9" Foreground="#102723" FontWeight="SemiBold" Content="Start"/>
+          <Button Grid.Column="1" x:Name="StopButton" Content="Stop"/>
+          <StackPanel Grid.Column="2" x:Name="Options" Orientation="Horizontal" Spacing="12" Margin="10,0">
+            <CheckBox x:Name="Encrypt" Content="Encrypt"/>
+            <CheckBox x:Name="Http" Content="HTTP"/>
+            <TextBlock Classes="dim" Text="HTTP start"/><TextBox x:Name="HttpStart" Classes="port"/>
+            <TextBlock Classes="dim" Text="API port"/><TextBox x:Name="ApiPort" Classes="port"/>
+          </StackPanel>
+          <CheckBox Grid.Column="3" x:Name="Broadcast" Content="Broadcast"/>
+        </Grid>
+        <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="12">
+          <Button x:Name="ShareButton" Content="Remote Share"/>
+          <TextBlock Grid.Column="1" Text="Share port" Classes="dim"/>
+          <TextBox Grid.Column="2" x:Name="SharePort" Classes="port"/>
+          <TextBlock Grid.Column="3" x:Name="ShareStatus" Classes="key" TextTrimming="CharacterEllipsis"/>
+          <Button Grid.Column="4" Content="Remote Connect" x:Name="ConnectButton"/>
+          <CheckBox Grid.Column="5" Content="Use Remote IP" x:Name="UseRemote"/>
+        </Grid>
+      </Grid>
+    </Border>
+    <Border Grid.Row="2" Classes="panel" MinHeight="185" ClipToBounds="True">
+      <Grid RowDefinitions="Auto,Auto,*,Auto">
+        <Grid Margin="16,10" ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="10">
+          <TextBlock x:Name="CountLabel" FontSize="17" FontWeight="SemiBold" Text="Devices"/>
+          <TextBlock Grid.Column="2" Classes="dim" Text="Selected HTTP port"/>
+          <TextBox Grid.Column="3" x:Name="DevicePort" Classes="port"/>
+          <Button Grid.Column="4" x:Name="DeleteButton" Content="Delete"/>
+          <Button Grid.Column="5" x:Name="ClearButton" Content="Clear"/>
+        </Grid>
+        <Grid Grid.Row="1" Margin="18,2,18,8" ColumnDefinitions="1.45*,1.25*,1.25*,65,74,110,125" ColumnSpacing="8">
+          <TextBlock Classes="dim" Text="System"/>
+          <TextBlock Grid.Column="1" Classes="dim" Text="Local IP"/>
+          <TextBlock Grid.Column="2" Classes="dim" Text="Remote IP"/>
+          <TextBlock Grid.Column="3" Classes="dim" Text="Port"/>
+          <TextBlock Grid.Column="4" Classes="dim" Text="HTTP"/>
+          <TextBlock Grid.Column="5" Classes="dim" Text="Transport"/>
+          <TextBlock Grid.Column="6" Classes="dim" Text="Session"/>
+        </Grid>
+        <ListBox Grid.Row="2" x:Name="Devices" Background="#131C27" BorderThickness="0"
+                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="local:Device">
+              <Grid ColumnDefinitions="1.45*,1.25*,1.25*,65,74,110,125" ColumnSpacing="8">
+                <TextBlock Text="{Binding Info.Name}" FontWeight="SemiBold"/>
+                <TextBlock Grid.Column="1" Text="{Binding Info.LocalIp}"/>
+                <TextBlock Grid.Column="2" Text="{Binding Info.RemoteIp}"/>
+                <TextBlock Grid.Column="3" Text="{Binding Info.Port}"/>
+                <TextBlock Grid.Column="4" Text="{Binding HttpPort}"/>
+                <TextBlock Grid.Column="5" Text="{Binding Mode}" Classes="dim"/>
+                <TextBlock Grid.Column="6" Text="{Binding State}" Classes="key"/>
+              </Grid>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
+        <TextBlock Grid.Row="2" x:Name="Empty" HorizontalAlignment="Center" Classes="dim"
+                   Text="Turn on Broadcast to find LAN devices, or use Remote Connect."/>
+        <TextBlock Grid.Row="3" x:Name="Hardware" Margin="16,10" Classes="dim" TextTrimming="CharacterEllipsis"/>
+      </Grid>
+    </Border>
+    <GridSplitter Grid.Row="3" ResizeDirection="Rows" Background="Transparent" HorizontalAlignment="Stretch"/>
+    <Border Grid.Row="4" Classes="panel" Padding="8,0,8,8" MinHeight="140">
+      <TabControl x:Name="Tabs"/>
+    </Border>
+    <Grid Grid.Row="5" ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="0,10,0,0">
+      <TextBlock Classes="dim" x:Name="Notice" TextTrimming="CharacterEllipsis"/>
+      <TextBlock Grid.Column="1" x:Name="Status" Classes="key"/>
+    </Grid>
+  </Grid>
 </Window>

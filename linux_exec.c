@@ -18,7 +18,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "assh.h"
+#include "lan.h"
 
 static int failed(char *output)
 {
@@ -165,6 +165,7 @@ int host_session(Connection *listener, Connection *client, const char *password)
     if (child < 0) return 0;
     if (child) return 1;
     close((int)listener->handle);
+    lan_after_fork();
 #ifdef __APPLE__
     watch_parent((int)client->handle);
 #else

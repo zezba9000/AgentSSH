@@ -1,0 +1,174 @@
+using AgentHost;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+
+static void Check(bool ok, string message)
+{
+    if (!ok) throw new Exception(message);
+}
+
+static int FreePort()
+{
+    using var socket = new TcpListener(IPAddress.Loopback, 0);
+    socket.Start();
+    return ((IPEndPoint)socket.LocalEndpoint).Port;
+}
+
+static Process Server(int port, string options)
+{
+    var executable = Path.Combine(Path.GetDirectoryName(AsshClient.Locate())!,
+        OperatingSystem.IsWindows() ? "asshd.exe" : "asshd");
+    var start = new ProcessStartInfo(executable, $"--bind 127.0.0.1 --no-exec -p {port} {options}")
+    {
+        CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true, UseShellExecute = false
+    };
+    start.Environment["ASSH_PASSWORD"] = "loopback-test";
+    return Process.Start(start)!;
+}
+
+static async Task<Report?> Discover()
+{
+    using var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    const string nonce = "00112233445566778899AABBCCDDEEFF";
+    await socket.SendAsync(Encoding.ASCII.GetBytes("ASSH-DISCOVER/1 " + nonce), new IPEndPoint(IPAddress.Loopback, 2222));
+    using var timeout = new CancellationTokenSource(1500);
+    try
+    {
+        var packet = await socket.ReceiveAsync(timeout.Token);
+        Check(Discovery.Parse(packet, "other") == null, "Wrong challenge accepted.");
+        return Discovery.Parse(packet, nonce);
+    }
+    catch (OperationCanceledException) { return null; }
+    catch (SocketException e) when (e.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused)
+    { return null; }
+}
+
+using var deadline = new CancellationTokenSource(60000);
+var token = deadline.Token;
+using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+foreach (bool encrypt in new[] { false, true })
+{
+    int port = FreePort();
+    using var server = Server(port, encrypt ? "--encrypt" : "");
+    try
+    {
+        Check((await server.StandardOutput.ReadLineAsync(token))?.Contains("listening") == true, "Listener startup");
+        var info = await Discover() ?? throw new Exception("No valid discovery reply.");
+        Check(info.Port == port && info.Encrypted == encrypt && !info.NatOpen && info.Name != "", "Discovery fields");
+        var settings = new Settings { Encrypt = encrypt, HttpStart = FreePort() };
+        var device = settings.Merge(info, false);
+        foreach (bool bridge in new[] { false, true })
+        {
+            settings.Http = bridge;
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            StringBuilder output = new();
+            var client = new AsshClient(AsshClient.Locate(), device, settings, "loopback-test",
+                chunk =>
+                {
+                    lock (output)
+                    {
+                        output.Append(chunk);
+                        if (output.ToString().Contains("test-output" + Environment.NewLine) &&
+                            output.ToString().Split("test-output").Length >= 3) done.TrySetResult();
+                    }
+                },
+                state =>
+                {
+                    device.State = state;
+                    if (state == "Connected") ready.TrySetResult();
+                    else ready.TrySetException(new Exception(output.ToString()));
+                });
+            try
+            {
+                await ready.Task.WaitAsync(TimeSpan.FromSeconds(8));
+                if (bridge)
+                {
+                    await client.Send("echo ignored");
+                    var url = $"http://127.0.0.1:{device.HttpPort}";
+                    using var body = new StringContent("{\"command\":\"echo test-output\"}", Encoding.UTF8, "application/json");
+                    var response = await http.PostAsync(url + "/command", body, token);
+                    Check((await response.Content.ReadAsStringAsync(token)).Contains("test-output"), "HTTP reply");
+                    Check(!output.ToString().Contains("ignored"), "HTTP tab must be read only");
+                }
+                else await client.Send("echo test-output");
+                await done.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Check(!output.ToString().Contains("loopback-test"), "Password leaked.");
+            }
+            finally { client.Stop(); await client.Completion.WaitAsync(token); }
+        }
+    }
+    finally { if (!server.HasExited) server.Kill(); await server.WaitForExitAsync(token); }
+}
+
+using (var disabled = Server(FreePort(), "--no-discovery"))
+{
+    try
+    {
+        Check((await disabled.StandardOutput.ReadLineAsync(token))?.Contains("listening") == true, "Disabled server startup");
+        Check(await Discover() == null, "Discovery disabled");
+    }
+    finally { if (!disabled.HasExited) disabled.Kill(); await disabled.WaitForExitAsync(token); }
+}
+using (var invalid = Server(FreePort(), "--nat"))
+{
+    await invalid.WaitForExitAsync(token);
+    Check(invalid.ExitCode != 0 && (await invalid.StandardError.ReadToEndAsync(token)).Contains("Cannot map"), "Loopback NAT");
+}
+
+var config = new Settings();
+var report = new Report("Desktop", 2222, "192.168.1.2", "203.0.113.2", "Linux", "ARM", "GPU", 1234, true, true);
+var first = config.Merge(report, false);
+Check(first.HttpPort == 8082, "HTTP range");
+first.HttpPort = 8099;
+config.Merge(report with { LocalIp = "192.168.1.3" }, false);
+var imported = config.Merge(report, true);
+Check(config.Devices.Count == 2 && first.HttpPort == 8099 && first.Info.LocalIp.EndsWith(".3"), "Rediscovery");
+imported.HttpPort = 8099;
+try { config.ValidatePorts(); throw new Exception("Port collision"); } catch (InvalidOperationException) { }
+imported.HttpPort = 8100;
+var file = Path.GetTempFileName();
+try
+{
+    config.Save(file);
+    config = Settings.Load(file);
+    Check(config.Devices.Count == 2 && config.Devices[0].HttpPort == 8099, "Settings round trip");
+}
+finally { File.Delete(file); }
+
+int apiPort = FreePort();
+var api = new DirectoryApi(apiPort);
+config.Http = true;
+config.Devices[0].State = "Connected";
+api.Update(config);
+await using (var listener = new DirectoryServer(IPAddress.Loopback, apiPort, api.Handle, Console.WriteLine))
+{
+    var url = $"http://127.0.0.1:{apiPort}";
+    var json = await http.GetFromJsonAsync<JsonElement>(url + "/devices", token);
+    Check(json.GetProperty("devices")[0].GetProperty("httpUrl").GetString() == "http://127.0.0.1:8099", "Device URL");
+    json = await http.GetFromJsonAsync<JsonElement>(url + "/status", token);
+    Check(json.GetProperty("connectedCount").GetInt32() == 1, "Connected count");
+    using var foreign = new HttpRequestMessage(HttpMethod.Get, url + "/status");
+    foreign.Headers.Host = "other.example";
+    Check(!(await http.SendAsync(foreign, token)).IsSuccessStatusCode, "Unexpected host");
+}
+
+int sharePort = FreePort();
+using var directory = new RemoteDirectory("directory-only");
+directory.Update(config);
+await using (var share = new DirectoryServer(IPAddress.Loopback, sharePort, directory.Handle, Console.WriteLine))
+{
+    var list = await RemoteDirectory.Fetch("127.0.0.1", sharePort, "directory-only", token);
+    Check(list.Length == 1 && list[0] == first.Info, "Share only local reports");
+    try
+    {
+        await RemoteDirectory.Fetch("127.0.0.1", sharePort, "wrong", token);
+        throw new Exception("Wrong sharing password accepted");
+    }
+    catch (InvalidDataException) { }
+}
+Console.WriteLine("AgentHost loopback tests passed.");

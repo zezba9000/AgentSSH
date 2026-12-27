@@ -1,4 +1,4 @@
-#include "assh.h"
+#include "lan.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -53,6 +53,9 @@ static void serve(Connection *client, const char *password, int encrypt,
 static void usage(void)
 {
     puts("Usage: asshd [--encrypt] [-p PORT] [--bind IPv4] [--root DIRECTORY] [--no-exec]\n"
+         "             [--no-discovery] [--nat]\n"
+         "Respond to LAN discovery on UDP 2222 unless --no-discovery is set.\n"
+         "--nat requires the router to map the same external TCP port.\n"
          "Defaults: " DEFAULT_BIND ":" ASSH_PORT " (all IPv4 interfaces), start in the current directory.\n"
          "Runs client commands on this host's shell with the server account's rights.\n"
          "Use --no-exec (or --root) for the built-in file commands only.\n"
@@ -67,7 +70,10 @@ int main(int argc, char **argv)
     const char *password, *session = NULL;
     static char supplied[COMMAND_MAX + 1];
     char start[PATH_CAP];
-    Connection listener, client;
+    Connection listener, client, discovery;
+    Connection *watch[] = {&listener, &discovery};
+    int ready[2], discover = 1, nat = 0;
+    unsigned int number;
     int i, encrypt = 0, no_exec = 0, exec_enabled;
     for (i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--help")) {
@@ -76,6 +82,10 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--session") && i + 1 < argc) {
             /* Not for users: the Windows listener starts each session this way. */
             session = argv[++i];
+        } else if (!strcmp(argv[i], "--nat")) {
+            nat = 1;
+        } else if (!strcmp(argv[i], "--no-discovery")) {
+            discover = 0;
         } else if (!strcmp(argv[i], "--encrypt")) {
             encrypt = 1;
         } else if (!strcmp(argv[i], "--no-exec")) {
@@ -121,19 +131,44 @@ int main(int argc, char **argv)
         net_cleanup();
         return 1;
     }
+    if (nat) {
+        if (!encrypt) fputs("Warning: --nat exposes cleartext password and commands to the network.\n", stderr);
+        lan_watch_stop();
+        if (!parse_number(port, 65535, &number) || !nat_start(address, (unsigned short)number)) {
+            fprintf(stderr, "Cannot map TCP port %s to the same public NAT port.\n", port);
+            net_close(&listener);
+            net_cleanup();
+            return 1;
+        }
+    }
+    if (discover && !lan_udp(&discovery, !strncmp(address, "127.", 4) ? address : DEFAULT_BIND, 2222)) {
+        fputs("LAN discovery unavailable on UDP 2222.\n", stderr);
+        discover = 0;
+    }
     printf("asshd listening on %s:%s (%s, password required, exec=%s, files in %s: %s)\n",
            address, port, encrypt ? ENC_NAME : "cleartext", exec_enabled ? "on" : "off",
            root ? "root" : "local drives, starting directory", root ? root : start);
     fflush(stdout);
-    while (net_accept(&listener, &client)) {
+    while (!lan_stopped()) {
+        int role;
+        if (nat && !nat_maintain()) {
+            fputs("NAT lease expired.\n", stderr);
+            break;
+        }
+        if (!net_wait(watch, 1 + discover, ready, nat ? 500 : -1)) break;
+        if (discover && ready[1]) discovery_reply(&discovery, address, port, encrypt, nat);
+        if (!ready[0]) continue;
+        if (!net_accept(&listener, &client)) break;
         /* 1: another process serves this client, 2: this is that process. */
-        int role = host_session(&listener, &client, password);
+        role = host_session(&listener, &client, password);
         if (role != 1) serve(&client, password, encrypt, start, exec_enabled);
         net_close(&client);
         if (role == 2) return 0;
     }
-    fputs("Accept failed.\n", stderr);
+    if (!lan_stopped()) fputs("Server listener stopped.\n", stderr);
+    if (discover) net_close(&discovery);
+    if (nat) nat_stop();
     net_close(&listener);
     net_cleanup();
-    return 1;
+    return lan_stopped() ? 0 : 1;
 }

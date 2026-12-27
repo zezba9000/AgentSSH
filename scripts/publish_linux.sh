@@ -61,10 +61,12 @@ common=(protocol.c transport.c transfer.c crypto.c
         linux_net.c linux_fs.c linux_password.c linux_random.c)
 mkdir -p "$build" "$dist"
 "$cc" "${flags[@]}" -o "$dist/assh" main_client.c http.c "${common[@]}" "${ldflags[@]}"
-"$cc" "${flags[@]}" -o "$dist/asshd" main_server.c commands.c linux_exec.c "${common[@]}" "${ldflags[@]}"
+"$cc" "${flags[@]}" -o "$dist/asshd" main_server.c commands.c discovery.c nat.c linux_lan.c linux_exec.c "${common[@]}" "${ldflags[@]}"
 if [[ ${1:-} == test ]]; then
     "$cc" "${flags[@]}" -o "$build/crypto_test" tests/crypto_test.c crypto.c "${ldflags[@]}"
     "./$build/crypto_test"
+    "$cc" "${flags[@]}" -o "$build/nat_test" tests/nat_test.c nat.c "${ldflags[@]}"
+    "./$build/nat_test"
     ASSH_TEST_DIST="$PWD/$dist" python3 tests/smoke.py
 fi
 echo "Published $dist/assh and $dist/asshd"

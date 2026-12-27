@@ -89,6 +89,31 @@ AgentSSH connection. Keep these requirements:
 - Commands arriving this way appear in the terminal log as user-typed input
 - This feature lives only on the client side
 
+## AgentHost, discovery and router mappings
+
+- Keep AgentHost and its bundled NATUtils in C# with Avalonia. Keep all
+  AgentSSH runtime code in portable C with OS adapters. The desktop app
+  launches the adjacent native `assh`, falling back only to the checkout's
+  `dist/`. The native publishing scripts have no .NET dependency.
+- The listener handles UDP 2222 discovery by default in its existing event
+  loop. `--no-discovery` disables it. Discovery is unauthenticated metadata
+  only. Preserve the source address and subnet checks and never send passwords.
+- Only `asshd --nat` manages its own exact TCP port mapping. Fail startup
+  on any mismatch, renew the lease and release on shutdown. Never add a
+  remote mapping command. AgentHost maps only Remote Share via NATUtils.
+- Keep the directory API (8080) and individual HTTP bridges (8082 onward)
+  loopback-only. HTTP tabs show native stdout/stderr without input.
+  Interactive tabs use redirected stdin. One masked password applies to all
+  clients at Start. Never persist passwords. Remote Share (8081) uses its
+  own password and exports only local device reports.
+- Device identity is system name and TCP port within each origin. Preserve
+  edited HTTP ports and offline entries. Only Delete or confirmed Clear removes
+  rows. Keep settings locked while running.
+- Run the platform publish script with `test` for native smoke, crypto and
+  simulated router tests. Then run `dotnet run --project AgentHost/AgentHost.Tests`.
+  Publish the desktop separately with `AgentHost\publish_windows.bat` or
+  `bash AgentHost/publish_unix.sh`. See README.md for the two wire formats.
+
 ## Non-Goals (for now)
 
 - Full cryptographic security equivalent to modern OpenSSH.

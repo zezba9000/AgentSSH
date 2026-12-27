@@ -63,7 +63,7 @@ common=(protocol.c transport.c transfer.c crypto.c
         linux_net.c linux_fs.c linux_password.c linux_random.c)
 mkdir -p "$build" "$dist"
 compile -o "$dist/assh" main_client.c http.c "${common[@]}"
-compile -o "$dist/asshd" main_server.c commands.c linux_exec.c "${common[@]}"
+compile -o "$dist/asshd" main_server.c commands.c discovery.c nat.c linux_lan.c linux_exec.c "${common[@]}"
 if [[ ${1:-} == test ]]; then
     if ! "$dist/assh" --help >/dev/null 2>&1; then
         echo "This computer cannot run $target programs. Publish without test, then test on the target computer." >&2
@@ -71,6 +71,8 @@ if [[ ${1:-} == test ]]; then
     fi
     compile -o "$build/crypto_test" tests/crypto_test.c crypto.c
     "./$build/crypto_test"
+    compile -o "$build/nat_test" tests/nat_test.c nat.c
+    "./$build/nat_test"
     ASSH_TEST_DIST="$PWD/$dist" python3 tests/smoke.py
 fi
 echo "Published $dist/assh and $dist/asshd"
