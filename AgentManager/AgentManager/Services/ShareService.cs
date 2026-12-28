@@ -4,7 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Reign;
 
-namespace AgentHost;
+namespace AgentManager;
 
 internal sealed class ShareService : IAsyncDisposable
 {
@@ -32,7 +32,7 @@ internal sealed class ShareService : IAsyncDisposable
         try
         {
             share.Update(settings);
-            var map = await NATUtils.OpenPortAsync(true, false, port, 3600, "AgentHost Directory", token);
+            var map = await NATUtils.OpenPortAsync(true, false, port, 3600, "AgentManager Directory", token);
             share.mapping = map;
             if (map.PublicTcpPort != port) throw new InvalidOperationException("Router returned a different share port.");
             token.ThrowIfCancellationRequested();
@@ -49,7 +49,7 @@ internal sealed class ShareService : IAsyncDisposable
             while (map.TcpLeaseSeconds > 0)
             {
                 await Task.Delay(TimeSpan.FromSeconds(map.TcpLeaseSeconds / 2.0), stop.Token);
-                var request = new global::Open.Nat.Mapping(global::Open.Nat.Protocol.Tcp, map.port, map.port, 3600, "AgentHost Directory");
+                var request = new global::Open.Nat.Mapping(global::Open.Nat.Protocol.Tcp, map.port, map.port, 3600, "AgentManager Directory");
                 await map.device.CreatePortMapAsync(request);
                 map.PublicTcpPort = request.PublicPort;
                 map.TcpLeaseSeconds = request.Lifetime;

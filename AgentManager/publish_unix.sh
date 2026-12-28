@@ -10,10 +10,10 @@ case $(uname -m) in
     x86_64|amd64) cpu=x64 ;;
     aarch64|arm64) cpu=arm64 ;;
     armv7*) cpu=arm ;;
-    *) echo "Unsupported AgentHost desktop CPU." >&2; exit 1 ;;
+    *) echo "Unsupported AgentManager desktop CPU." >&2; exit 1 ;;
 esac
 bash "./publish_${os}_${cpu}.sh"
-dotnet publish AgentHost/AgentHost/AgentHost.csproj -c Release --self-contained false -o dist/AgentHost
-cp dist/assh dist/AgentHost/assh
-chmod +x dist/AgentHost/assh
-echo "Published dist/AgentHost/AgentHost"
+dotnet publish AgentManager/AgentManager/AgentManager.csproj -c Release --self-contained false -o dist/AgentManager
+cp dist/assh dist/AgentManager/assh
+chmod +x dist/AgentManager/assh
+echo "Published dist/AgentManager/AgentManager"

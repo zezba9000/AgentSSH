@@ -1,8 +1,8 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:local="using:AgentHost"
-        x:Class="AgentHost.MainWindow" Title="AgentHost"
-        Icon="/Assets/AgentHost.png"
+        xmlns:local="using:AgentManager"
+        x:Class="AgentManager.MainWindow" Title="AgentManager"
+        Icon="/Assets/AgentManager.png"
         Width="1150" Height="800" MinWidth="1000" MinHeight="660"
         Background="#10161F" RequestedThemeVariant="Dark" FontSize="14"
         WindowStartupLocation="CenterScreen">
@@ -17,11 +17,39 @@
     <Style Selector="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/>
       <Setter Property="Padding" Value="10,6"/><Setter Property="Margin" Value="4,1"/></Style>
     <Style Selector="ListBoxItem TextBlock"><Setter Property="TextTrimming" Value="CharacterEllipsis"/></Style>
+    <Style Selector="ListBox.locked CheckBox"><Setter Property="IsEnabled" Value="False"/></Style>
+    <Style Selector="TabControl#Tabs TabItem">
+      <Setter Property="Margin" Value="0,0,5,0"/>
+      <Setter Property="MinWidth" Value="90"/>
+      <Setter Property="Padding" Value="16,9"/>
+      <Setter Property="Foreground" Value="#C4D1E2"/>
+      <Setter Property="Background" Value="#202D3E"/>
+      <Setter Property="BorderBrush" Value="#52657D"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="1" CornerRadius="10,10,2,2" Padding="{TemplateBinding Padding}">
+            <ContentPresenter Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}"
+                              HorizontalContentAlignment="Center" VerticalContentAlignment="Center"/>
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="TabControl#Tabs TabItem:pointerover">
+      <Setter Property="Background" Value="#304359"/>
+      <Setter Property="BorderBrush" Value="#94ABC5"/>
+    </Style>
+    <Style Selector="TabControl#Tabs TabItem:selected">
+      <Setter Property="Background" Value="#153A39"/>
+      <Setter Property="BorderBrush" Value="#74E6C9"/>
+      <Setter Property="Foreground" Value="#94F3DC"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
   </Window.Styles>
   <Grid Margin="22,14" RowDefinitions="Auto,Auto,*,10,1.15*,Auto">
     <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="18" Margin="0,0,0,14">
-      <Image Source="/Assets/AgentHost.png" Width="36" Height="36" RenderOptions.BitmapInterpolationMode="HighQuality"/>
-      <TextBlock Grid.Column="1" Text="AgentHost" FontSize="23" FontWeight="SemiBold"/>
+      <Image Source="/Assets/AgentManager.png" Width="36" Height="36" RenderOptions.BitmapInterpolationMode="HighQuality"/>
+      <TextBlock Grid.Column="1" Text="AgentManager" FontSize="23" FontWeight="SemiBold"/>
       <TextBlock Grid.Column="3" Classes="dim" x:Name="LocalLabel" Text="Local IP   —"/>
       <TextBlock Grid.Column="4" Classes="dim" x:Name="RemoteLabel" Text="Remote IP   Checking…"/>
     </Grid>
@@ -32,52 +60,56 @@
           <Button Grid.Column="1" x:Name="StopButton" Content="Stop"/>
           <StackPanel Grid.Column="2" x:Name="Options" Orientation="Horizontal" Spacing="12" Margin="10,0">
             <CheckBox x:Name="Encrypt" Content="Encrypt"/>
-            <CheckBox x:Name="Http" Content="HTTP"/>
-            <TextBlock Classes="dim" Text="HTTP start"/><TextBox x:Name="HttpStart" Classes="port"/>
-            <TextBlock Classes="dim" Text="API port"/><TextBox x:Name="ApiPort" Classes="port"/>
+            <CheckBox x:Name="Http" Content="HTTP" ToolTip.Tip="Start a local HTTP bridge for each device."/>
+            <TextBlock Classes="dim" Text="HTTP port"/>
+            <TextBox x:Name="ApiPort" Classes="port" ToolTip.Tip="AgentManager directory on localhost. Starts even when device HTTP is off."/>
           </StackPanel>
           <CheckBox Grid.Column="3" x:Name="Broadcast" Content="Broadcast"/>
         </Grid>
-        <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="12">
+        <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="12">
           <Button x:Name="ShareButton" Content="Remote Share"/>
           <TextBlock Grid.Column="1" Text="Share port" Classes="dim"/>
           <TextBox Grid.Column="2" x:Name="SharePort" Classes="port"/>
           <TextBlock Grid.Column="3" x:Name="ShareStatus" Classes="key" TextTrimming="CharacterEllipsis"/>
           <Button Grid.Column="4" Content="Remote Connect" x:Name="ConnectButton"/>
-          <CheckBox Grid.Column="5" Content="Use Remote IP" x:Name="UseRemote"/>
         </Grid>
       </Grid>
     </Border>
     <Border Grid.Row="2" Classes="panel" MinHeight="185" ClipToBounds="True">
       <Grid RowDefinitions="Auto,Auto,*,Auto">
-        <Grid Margin="16,10" ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto" ColumnSpacing="10">
+        <Grid Margin="16,10" ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="10">
           <TextBlock x:Name="CountLabel" FontSize="17" FontWeight="SemiBold" Text="Devices"/>
-          <TextBlock Grid.Column="2" Classes="dim" Text="Selected HTTP port"/>
-          <TextBox Grid.Column="3" x:Name="DevicePort" Classes="port"/>
-          <Button Grid.Column="4" x:Name="DeleteButton" Content="Delete"/>
-          <Button Grid.Column="5" x:Name="ClearButton" Content="Clear"/>
+          <TextBlock Grid.Column="2" Classes="dim" Text="HTTP start"/>
+          <TextBox Grid.Column="3" x:Name="HttpStart" Classes="port" ToolTip.Tip="First HTTP port to assign to new devices."/>
+          <TextBlock Grid.Column="4" Margin="12,0,0,0" Classes="dim" Text="Selected HTTP port"/>
+          <TextBox Grid.Column="5" x:Name="DevicePort" Classes="port"/>
+          <Button Grid.Column="6" x:Name="DeleteButton" Content="Delete"/>
+          <Button Grid.Column="7" x:Name="ClearButton" Content="Clear"/>
         </Grid>
-        <Grid Grid.Row="1" Margin="18,2,18,8" ColumnDefinitions="1.45*,1.25*,1.25*,65,74,110,125" ColumnSpacing="8">
+        <Grid Grid.Row="1" Margin="18,2,18,8" ColumnDefinitions="1.25*,*,*,104,56,62,106,110" ColumnSpacing="8">
           <TextBlock Classes="dim" Text="System"/>
           <TextBlock Grid.Column="1" Classes="dim" Text="Local IP"/>
           <TextBlock Grid.Column="2" Classes="dim" Text="Remote IP"/>
-          <TextBlock Grid.Column="3" Classes="dim" Text="Port"/>
-          <TextBlock Grid.Column="4" Classes="dim" Text="HTTP"/>
-          <TextBlock Grid.Column="5" Classes="dim" Text="Transport"/>
-          <TextBlock Grid.Column="6" Classes="dim" Text="Session"/>
+          <TextBlock Grid.Column="3" Classes="dim" Text="Use Remote IP" HorizontalAlignment="Center"/>
+          <TextBlock Grid.Column="4" Classes="dim" Text="Port"/>
+          <TextBlock Grid.Column="5" Classes="dim" Text="HTTP"/>
+          <TextBlock Grid.Column="6" Classes="dim" Text="Transport"/>
+          <TextBlock Grid.Column="7" Classes="dim" Text="Session"/>
         </Grid>
         <ListBox Grid.Row="2" x:Name="Devices" Background="#131C27" BorderThickness="0"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="local:Device">
-              <Grid ColumnDefinitions="1.45*,1.25*,1.25*,65,74,110,125" ColumnSpacing="8">
+              <Grid ColumnDefinitions="1.25*,*,*,104,56,62,106,110" ColumnSpacing="8">
                 <TextBlock Text="{Binding Info.Name}" FontWeight="SemiBold"/>
                 <TextBlock Grid.Column="1" Text="{Binding Info.LocalIp}"/>
                 <TextBlock Grid.Column="2" Text="{Binding Info.RemoteIp}"/>
-                <TextBlock Grid.Column="3" Text="{Binding Info.Port}"/>
-                <TextBlock Grid.Column="4" Text="{Binding HttpPort}"/>
-                <TextBlock Grid.Column="5" Text="{Binding Mode}" Classes="dim"/>
-                <TextBlock Grid.Column="6" Text="{Binding State}" Classes="key"/>
+                <CheckBox Grid.Column="3" HorizontalAlignment="Center" MinWidth="0" MinHeight="0"
+                          IsChecked="{Binding UseRemote, Mode=TwoWay}" AutomationProperties.Name="Use Remote IP"/>
+                <TextBlock Grid.Column="4" Text="{Binding Info.Port}"/>
+                <TextBlock Grid.Column="5" Text="{Binding HttpPort}"/>
+                <TextBlock Grid.Column="6" Text="{Binding Mode}" Classes="dim"/>
+                <TextBlock Grid.Column="7" Text="{Binding State}" Classes="key"/>
               </Grid>
             </DataTemplate>
           </ListBox.ItemTemplate>
@@ -88,7 +120,7 @@
       </Grid>
     </Border>
     <GridSplitter Grid.Row="3" ResizeDirection="Rows" Background="Transparent" HorizontalAlignment="Stretch"/>
-    <Border Grid.Row="4" Classes="panel" Padding="8,0,8,8" MinHeight="140">
+    <Border Grid.Row="4" Classes="panel" Padding="8" MinHeight="140">
       <TabControl x:Name="Tabs"/>
     </Border>
     <Grid Grid.Row="5" ColumnDefinitions="*,Auto" ColumnSpacing="12" Margin="0,10,0,0">

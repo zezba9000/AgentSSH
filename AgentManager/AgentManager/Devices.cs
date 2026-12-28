@@ -10,7 +10,7 @@ using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-namespace AgentHost;
+namespace AgentManager;
 
 internal sealed record Report(string Name, int Port, string LocalIp, string RemoteIp,
     string Os, string Cpu, string Gpu, ulong RamBytes, bool Encrypted, bool NatOpen)
@@ -26,8 +26,20 @@ internal sealed record Report(string Name, int Port, string LocalIp, string Remo
 
 internal sealed class Device : INotifyPropertyChanged
 {
+    private bool? useRemote;
     public required Report Info { get; set; }
     public bool Imported { get; set; }
+    public bool UseRemote
+    {
+        // Older saved devices have no per-device preference.
+        get => useRemote ?? Imported;
+        set
+        {
+            useRemote = value;
+            Refresh();
+        }
+    }
+    [JsonIgnore] public string TargetIp => UseRemote ? Info.RemoteIp : Info.LocalIp;
     public int HttpPort { get; set; }
     public DateTimeOffset LastSeen { get; set; }
     [JsonIgnore] public string State { get; set; } = "Idle";
@@ -54,12 +66,17 @@ internal sealed class Settings
     public int HttpStart { get; set; } = 8082;
     public bool Http { get; set; }
     public bool Encrypt { get; set; }
-    public bool UseRemote { get; set; }
     public ObservableCollection<Device> Devices { get; set; } = [];
 
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    public static string FileName => Path.Combine(Environment.GetFolderPath(
-        Environment.SpecialFolder.LocalApplicationData), "AgentHost", "settings.json");
+    private static string DataRoot => Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    public static string FileName => Path.Combine(DataRoot, "AgentManager", "settings.json");
+
+    public static Settings LoadCurrent()
+    {
+        // Read the old directory only on first launch. Save exclusively under the new name.
+        return Load(File.Exists(FileName) ? FileName : Path.Combine(DataRoot, "AgentHost", "settings.json"));
+    }
 
     public static Settings Load(string file)
     {

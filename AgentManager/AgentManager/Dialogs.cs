@@ -6,7 +6,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Styling;
 
-namespace AgentHost;
+namespace AgentManager;
 
 internal static class Dialogs
 {

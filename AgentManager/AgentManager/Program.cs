@@ -1,7 +1,7 @@
 ﻿using Avalonia;
 using System;
 
-namespace AgentHost;
+namespace AgentManager;
 
 class Program
 {

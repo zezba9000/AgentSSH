@@ -10,7 +10,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AgentHost;
+namespace AgentManager;
 
 // Both listeners use immutable snapshots. Network tasks never touch UI collections.
 internal sealed class DirectoryServer : IAsyncDisposable
@@ -82,13 +82,13 @@ internal sealed class DirectoryApi(int port)
             d.Info.Name, d.Info.Port, d.Info.LocalIp, d.Info.RemoteIp, d.Info.Os, d.Info.Cpu,
             d.Info.Gpu, d.Info.RamBytes, d.Info.Encrypted, d.Info.NatOpen, d.HttpPort, d.Imported,
             d.State, d.LastSeen, connected = d.State == "Connected",
-            targetIp = settings.UseRemote ? d.Info.RemoteIp : d.Info.LocalIp,
+            d.UseRemote, d.TargetIp,
             httpUrl = settings.Http && d.State == "Connected" ? $"http://127.0.0.1:{d.HttpPort}" : null
         }).ToArray();
         devices = JsonSerializer.SerializeToUtf8Bytes(new { running = true, httpEnabled = settings.Http,
-            settings.UseRemote, devices = rows }, Settings.Json);
+            devices = rows }, Settings.Json);
         status = JsonSerializer.SerializeToUtf8Bytes(new { running = true, httpEnabled = settings.Http,
-            settings.Encrypt, settings.UseRemote, deviceCount = rows.Length,
+            settings.Encrypt, deviceCount = rows.Length,
             connectedCount = rows.Count(r => r.connected) }, Settings.Json);
     }
 

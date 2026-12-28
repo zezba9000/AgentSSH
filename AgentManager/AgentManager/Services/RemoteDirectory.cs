@@ -8,7 +8,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-namespace AgentHost;
+namespace AgentManager;
 
 // One authenticated directory snapshot per TCP connection. Both parties
 // contribute fresh randomness. No password or device credentials go on the wire.

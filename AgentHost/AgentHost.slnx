@@ -1,4 +1,0 @@
-<Solution>
-  <Project Path="AgentHost/AgentHost.csproj" />
-  <Project Path="AgentHost.Tests/AgentHost.Tests.csproj" />
-</Solution>

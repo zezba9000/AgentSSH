@@ -6,6 +6,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../AgentHost/AgentHost.csproj" />
+    <ProjectReference Include="../AgentManager/AgentManager.csproj" />
   </ItemGroup>
 </Project>

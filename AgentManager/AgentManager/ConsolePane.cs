@@ -10,7 +10,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 
-namespace AgentHost;
+namespace AgentManager;
 
 internal sealed class ConsolePane : Grid
 {

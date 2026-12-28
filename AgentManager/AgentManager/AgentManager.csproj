@@ -4,12 +4,12 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon>Assets/AgentHost.ico</ApplicationIcon>
+    <ApplicationIcon>Assets/AgentManager.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
-    <AvaloniaResource Include="Assets/AgentHost.png" />
-    <InternalsVisibleTo Include="AgentHost.Tests" />
+    <AvaloniaResource Include="Assets/AgentManager.png" />
+    <InternalsVisibleTo Include="AgentManager.Tests" />
     <PackageReference Include="Avalonia" Version="12.2.2" />
     <PackageReference Include="Avalonia.Desktop" Version="12.2.2" />
     <PackageReference Include="Avalonia.Themes.Fluent2" Version="12.2.2" />

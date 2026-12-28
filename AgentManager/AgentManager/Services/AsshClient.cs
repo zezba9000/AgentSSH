@@ -4,7 +4,7 @@ using System.IO;
 using System.Text;
 using System.Threading.Tasks;
 
-namespace AgentHost;
+namespace AgentManager;
 
 internal sealed class AsshClient
 {
@@ -21,11 +21,11 @@ internal sealed class AsshClient
         if (File.Exists(file)) return file;
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {
-            if (!File.Exists(Path.Combine(dir.FullName, "AgentHost", "AgentHost.slnx"))) continue;
+            if (!File.Exists(Path.Combine(dir.FullName, "AgentManager", "AgentManager.slnx"))) continue;
             file = Path.Combine(dir.FullName, "dist", name);
             if (File.Exists(file)) return file;
         }
-        throw new FileNotFoundException($"Publish {name} alongside AgentHost or build it in the repository's dist folder.");
+        throw new FileNotFoundException($"Publish {name} alongside AgentManager or build it in the repository's dist folder.");
     }
 
     public AsshClient(string executable, Device device, Settings settings, string password,
@@ -34,7 +34,7 @@ internal sealed class AsshClient
         this.output = output;
         this.state = state;
         http = settings.Http;
-        var ip = settings.UseRemote ? device.Info.RemoteIp : device.Info.LocalIp;
+        var ip = device.TargetIp;
         if (!Report.IsIp(ip)) throw new InvalidOperationException("No usable IP address for this device.");
         if (settings.Encrypt != device.Info.Encrypted)
             throw new InvalidOperationException("Encryption setting differs from the server's last report.");

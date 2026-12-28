@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Threading;
 
-namespace AgentHost;
+namespace AgentManager;
 
 public partial class MainWindow : Window
 {
@@ -26,13 +26,14 @@ public partial class MainWindow : Window
     private string publicIp = "";
     private string saveFile = Settings.FileName;
     private Device? Selected => Devices.SelectedItem as Device;
+    private bool Sharing => busy || share != null;
 
     public MainWindow()
     {
         InitializeComponent();
         Tabs.Items.Add(new TabItem { Header = "Activity", Content = log });
         Tabs.SelectedIndex = 0;
-        try { settings = Settings.Load(Settings.FileName); }
+        try { settings = Settings.LoadCurrent(); }
         catch (Exception e)
         {
             settings = new();
@@ -45,13 +46,12 @@ public partial class MainWindow : Window
         SharePort.Text = settings.SharePort.ToString();
         Encrypt.IsChecked = settings.Encrypt;
         Http.IsChecked = settings.Http;
-        UseRemote.IsChecked = settings.UseRemote;
         Devices.ItemsSource = settings.Devices;
         Devices.SelectionChanged += (_, _) => Selection();
         if (settings.Devices.Count != 0) Devices.SelectedIndex = 0;
         foreach (var box in new[] { HttpStart, ApiPort, SharePort, DevicePort })
             box.TextChanged += (_, _) => ReadSettings();
-        foreach (var box in new[] { Http, Encrypt, UseRemote })
+        foreach (var box in new[] { Http, Encrypt })
             box.IsCheckedChanged += (_, _) => ReadSettings();
         Broadcast.IsCheckedChanged += (_, _) => ChangeScan();
         StartButton.Click += async (_, _) => await Start();
@@ -97,7 +97,7 @@ public partial class MainWindow : Window
             ToolTip.SetTip(LocalLabel, string.Join("\n", ips));
             publicIp = await Task.Run(() => Discovery.PublicIpAsync(lifetime.Token));
             RemoteLabel.Text = "Remote IP   " + publicIp;
-            if (!locked || server != null && !settings.UseRemote) SyncAddresses();
+            if (!locked || server != null) SyncAddresses();
         }
         catch (Exception e)
         {
@@ -110,6 +110,7 @@ public partial class MainWindow : Window
     {
         foreach (var d in settings.Devices.Where(d => !d.Imported))
         {
+            if (server != null && d.UseRemote && d.State != "Next start") continue;
             d.Info = d.Info with { RemoteIp = publicIp };
             d.Refresh();
         }
@@ -136,7 +137,6 @@ public partial class MainWindow : Window
         if (Port(SharePort) != 0) settings.SharePort = Port(SharePort);
         settings.Http = Http.IsChecked == true;
         settings.Encrypt = Encrypt.IsChecked == true;
-        settings.UseRemote = UseRemote.IsChecked == true;
         if (Selected is { } d && Port(DevicePort) != 0 && d.HttpPort != Port(DevicePort))
         {
             d.HttpPort = Port(DevicePort);
@@ -176,17 +176,20 @@ public partial class MainWindow : Window
             $"{(selected.Imported ? "Remote" : "LAN")}   ·   {selected.Info.Os}   ·   {selected.Info.Cpu}   ·   " +
             $"{selected.Info.Gpu}   ·   {selected.Memory}   ·   Last seen {selected.LastSeen.LocalDateTime:g}";
         ToolTip.SetTip(Hardware, Hardware.Text);
-        Options.IsEnabled = Broadcast.IsEnabled = UseRemote.IsEnabled = ConnectButton.IsEnabled = !locked;
+        bool editable = !locked && !Sharing;
+        Options.IsEnabled = Broadcast.IsEnabled = ConnectButton.IsEnabled = editable;
+        Broadcast.Content = Sharing && Broadcast.IsChecked == true ? "Broadcast paused" : "Broadcast";
+        Devices.Classes.Set("locked", !editable);
         StartButton.IsEnabled = !locked && !busy;
         StopButton.IsEnabled = server != null;
-        DevicePort.IsEnabled = DeleteButton.IsEnabled = selected != null && !locked;
-        ClearButton.IsEnabled = count != 0 && !locked;
-        SharePort.IsEnabled = !locked && share == null && !busy;
-        ShareButton.IsEnabled = !busy;
+        DevicePort.IsEnabled = DeleteButton.IsEnabled = selected != null && editable;
+        ClearButton.IsEnabled = count != 0 && editable;
+        SharePort.IsEnabled = HttpStart.IsEnabled = editable;
+        ShareButton.IsEnabled = !busy && (!locked || server != null || share != null);
         ShareButton.Content = share == null ? "Remote Share" : "Stop Sharing";
         ShareStatus.Text = share == null ? "" : $"Sharing on {(publicIp == "" ? "TCP" : publicIp)}:{settings.SharePort}";
         Status.Text = api == null ? "Stopped" :
-            $"{settings.Devices.Count(d => d.State == "Connected")} connected   ·   API  127.0.0.1:{settings.ApiPort}";
+            $"{settings.Devices.Count(d => d.State == "Connected")} connected   ·   HTTP  127.0.0.1:{settings.ApiPort}";
         api?.Update(settings);
     }
 
@@ -213,23 +216,26 @@ public partial class MainWindow : Window
     private async void Scan()
     {
         scan?.Cancel();
-        if (Broadcast.IsChecked != true || (locked && server == null) || closing) return;
+        if (Broadcast.IsChecked != true || Sharing || (locked && server == null) || closing) return;
         using var current = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         scan = current;
         try
         {
             await Discovery.Run(report =>
             {
-                if (current.IsCancellationRequested || removed.Contains(Key(report))) return;
+                if (current.IsCancellationRequested || Sharing || removed.Contains(Key(report))) return;
                 // A fresh broadcast must never redirect an approved session.
+                string remoteIp = publicIp;
                 if (server != null)
                 {
                     var existing = settings.Devices.FirstOrDefault(d => !d.Imported &&
                         Key(d.Info).Equals(Key(report), StringComparison.OrdinalIgnoreCase));
                     if (existing != null && existing.Info.LocalIp != report.LocalIp) return;
+                    if (existing is { UseRemote: true } && existing.State != "Next start")
+                        remoteIp = existing.Info.RemoteIp;
                 }
                 int before = settings.Devices.Count;
-                var d = settings.Merge(report with { RemoteIp = publicIp }, false);
+                var d = settings.Merge(report with { RemoteIp = remoteIp }, false);
                 if (Selected == null) Devices.SelectedItem = d;
                 if (settings.Devices.Count != before)
                 {
@@ -259,7 +265,7 @@ public partial class MainWindow : Window
             if (executable != null)
             {
                 var hosts = settings.Devices.Select(d =>
-                    $"{d.Info.Name}   {(settings.UseRemote ? d.Info.RemoteIp : d.Info.LocalIp)}:{d.Info.Port}");
+                    $"{d.Info.Name}   {d.TargetIp}:{d.Info.Port}");
                 var reply = await Dialogs.Ask(this, "Start sessions",
                     (settings.Encrypt ? "ENC1 enabled." : "Cleartext mode sends your password and commands unencrypted.") +
                     " Verify these destinations before using the shared password.\n\n" + string.Join("\n", hosts), "Start");
@@ -342,7 +348,7 @@ public partial class MainWindow : Window
             var list = await RemoteDirectory.Fetch(reply.Host, reply.Port, reply.Password, lifetime.Token);
             foreach (var report in list) settings.Merge(report, true);
             if (Devices.SelectedIndex < 0 && settings.Devices.Count != 0) Devices.SelectedIndex = 0;
-            Log($"Received {list.Length} device reports. Select Use Remote IP for public addresses.");
+            Log($"Received {list.Length} device reports. New remote devices use their public IP.");
             Save();
         }
         catch (Exception e) { Log("Remote Connect failed. " + e.Message); }
@@ -352,6 +358,7 @@ public partial class MainWindow : Window
     private async Task ToggleShare()
     {
         busy = true;
+        scan?.Cancel();
         Refresh();
         try
         {
@@ -359,7 +366,7 @@ public partial class MainWindow : Window
             Validate();
             var reply = await Dialogs.Ask(this, "Remote Share",
                 "Use a dedicated, long sharing password. Only the local device directory will be shared. " +
-                $"AgentHost will request TCP port {settings.SharePort} on your router.", "Share", confirm: true);
+                $"AgentManager will request TCP port {settings.SharePort} on your router.", "Share", confirm: true);
             if (reply == null) return;
             Log("Opening the sharing port…");
             share = await ShareService.Open(settings.SharePort, reply.Password, settings, Log,
@@ -371,7 +378,7 @@ public partial class MainWindow : Window
             Log("Remote Share started.");
         }
         catch (Exception e) { Log("Remote Share failed. " + e.Message); }
-        finally { busy = false; Refresh(); }
+        finally { busy = false; Scan(); Refresh(); }
     }
 
     private async Task EndShare()

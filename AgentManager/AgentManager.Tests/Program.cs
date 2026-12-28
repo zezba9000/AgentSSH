@@ -1,4 +1,4 @@
-using AgentHost;
+using AgentManager;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -60,10 +60,14 @@ foreach (bool encrypt in new[] { false, true })
         var info = await Discover() ?? throw new Exception("No valid discovery reply.");
         Check(info.Port == port && info.Encrypted == encrypt && !info.NatOpen && info.Name != "", "Discovery fields");
         var settings = new Settings { Encrypt = encrypt, HttpStart = FreePort() };
-        var device = settings.Merge(info, false);
         foreach (bool bridge in new[] { false, true })
         {
             settings.Http = bridge;
+            // Only the chosen address reaches the listener. Exercise both defaults.
+            var device = bridge
+                ? settings.Merge(info with { LocalIp = "127.0.0.2", RemoteIp = info.LocalIp }, true)
+                : settings.Merge(info with { RemoteIp = "127.0.0.2" }, false);
+            device.HttpPort = FreePort();
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             StringBuilder output = new();
@@ -131,15 +135,27 @@ first.HttpPort = 8099;
 config.Merge(report with { LocalIp = "192.168.1.3" }, false);
 var imported = config.Merge(report, true);
 Check(config.Devices.Count == 2 && first.HttpPort == 8099 && first.Info.LocalIp.EndsWith(".3"), "Rediscovery");
+Check(!first.UseRemote && first.TargetIp == first.Info.LocalIp, "LAN devices default to local IP");
+Check(imported.UseRemote && imported.TargetIp == report.RemoteIp, "Imports default to remote IP");
+first.UseRemote = true;
+imported.UseRemote = false;
+config.Merge(first.Info, false);
+config.Merge(report, true);
+Check(first.UseRemote && !imported.UseRemote, "Refresh preserves individual address choices");
 imported.HttpPort = 8099;
 try { config.ValidatePorts(); throw new Exception("Port collision"); } catch (InvalidOperationException) { }
 imported.HttpPort = 8100;
 var file = Path.GetTempFileName();
 try
 {
+    // Before per-device selection, only the settings root had a useRemote field.
+    File.WriteAllText(file, JsonSerializer.Serialize(new { useRemote = false,
+        devices = new[] { new { info = report, imported = true, httpPort = 8099 } } }));
+    Check(Settings.Load(file).Devices.Single().UseRemote, "Existing imports default to remote IP");
     config.Save(file);
     config = Settings.Load(file);
     Check(config.Devices.Count == 2 && config.Devices[0].HttpPort == 8099, "Settings round trip");
+    Check(config.Devices[0].UseRemote && !config.Devices[1].UseRemote, "Saved address overrides");
 }
 finally { File.Delete(file); }
 
@@ -153,6 +169,11 @@ await using (var listener = new DirectoryServer(IPAddress.Loopback, apiPort, api
     var url = $"http://127.0.0.1:{apiPort}";
     var json = await http.GetFromJsonAsync<JsonElement>(url + "/devices", token);
     Check(json.GetProperty("devices")[0].GetProperty("httpUrl").GetString() == "http://127.0.0.1:8099", "Device URL");
+    var rows = json.GetProperty("devices");
+    Check(!json.TryGetProperty("useRemote", out _) && rows[0].GetProperty("useRemote").GetBoolean()
+        && !rows[1].GetProperty("useRemote").GetBoolean(), "Per-device IP flags");
+    Check(rows[0].GetProperty("targetIp").GetString() == first.Info.RemoteIp &&
+        rows[1].GetProperty("targetIp").GetString() == imported.Info.LocalIp, "Mixed API destinations");
     json = await http.GetFromJsonAsync<JsonElement>(url + "/status", token);
     Check(json.GetProperty("connectedCount").GetInt32() == 1, "Connected count");
     using var foreign = new HttpRequestMessage(HttpMethod.Get, url + "/status");
@@ -174,4 +195,4 @@ await using (var share = new DirectoryServer(IPAddress.Loopback, sharePort, dire
     }
     catch (InvalidDataException) { }
 }
-Console.WriteLine("AgentHost loopback tests passed.");
+Console.WriteLine("AgentManager loopback tests passed.");

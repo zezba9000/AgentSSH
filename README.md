@@ -14,7 +14,7 @@ including the password. **`asshd` listens on all IPv4 interfaces by default.**
 Use `--bind 127.0.0.1` for local use or an isolated, trusted network for
 remote access. Never reuse a login password or expose the service to the Internet.
 
-[AgentHost](#agenthost-desktop) is the optional C# desktop manager. LAN
+[AgentManager](#agentmanager-desktop) is the optional C# desktop manager. LAN
 discovery is on by default. Router mapping is off by default.
 
 ## Build and test
@@ -447,34 +447,35 @@ streams or reparse points such as junctions. Without `--root` or `--no-exec`,
 host commands such as `dir` and `type` work there.
 The path checks are not an OS sandbox; use a trusted, stable tree.
 
-## AgentHost desktop
+## AgentManager desktop
 
-AgentHost uses Avalonia and .NET 10. Its separate publishing scripts build
+AgentManager uses Avalonia and .NET 10. Its separate publishing scripts build
 the native programs for the current machine, then put the framework-dependent
-desktop app and a copy of `assh` in `dist/AgentHost/`. The native builds
+desktop app and a copy of `assh` in `dist/AgentManager/`. The native builds
 remain independent of .NET. Run from the repository root with the .NET SDK
 and the native build tools installed.
 
 | Platform | Publish | Launch |
 | --- | --- | --- |
-| Windows | `.\AgentHost\publish_windows.bat` | `.\dist\AgentHost\AgentHost.exe` |
-| Linux or macOS | `bash AgentHost/publish_unix.sh` | `./dist/AgentHost/AgentHost` |
+| Windows | `.\AgentManager\publish_windows.bat` | `.\dist\AgentManager\AgentManager.exe` |
+| Linux or macOS | `bash AgentManager/publish_unix.sh` | `./dist/AgentManager/AgentManager` |
 
 For development, build the native pair first, then use
-`dotnet run --project AgentHost/AgentHost`. AgentHost looks beside itself
+`dotnet run --project AgentManager/AgentManager`. AgentManager looks beside itself
 for the client, then in the checkout's `dist/`. It never searches PATH.
-`dotnet run --project AgentHost/AgentHost.Tests` runs loopback tests with
+`dotnet run --project AgentManager/AgentManager.Tests` runs loopback tests with
 the native pair. Leave UDP 2222 on loopback available for those tests.
 
 1. Start each server with its own listening port and the same password and
-   encryption mode for the group. Enable **Broadcast** on AgentHost.
+   encryption mode for the group. Enable **Broadcast** on AgentManager.
    It probes each active IPv4 LAN every five seconds. Check device names,
    addresses and encryption modes before supplying credentials.
-2. Configure the HTTP range start (8082 by default) and select a row to edit its
-   HTTP port. Existing assignments survive range changes. The two service ports
+2. In **Devices**, set **HTTP start** (8082 by default) and select a row to edit
+   its HTTP port. Existing assignments survive range changes. The **HTTP port**
+   field beside **HTTP** sets the manager's directory port (8080). The two service ports
    and device HTTP ports must be unique. **Delete** removes one row and
    **Clear** requires confirmation. Deleted LAN entries stay suppressed until
-   Broadcast is toggled or AgentHost restarts. Losing contact never removes a row.
+   Broadcast is toggled or AgentManager restarts. Losing contact never removes a row.
 3. Set **Encrypt** to match the servers. **Start** passes one password to the
    individual clients through their private process environments. A mismatch
    with a device's advertised encryption mode is reported in that tab.
@@ -482,8 +483,8 @@ the native pair. Leave UDP 2222 on loopback available for those tests.
    **HTTP** launches each client with `--http` and makes its tab read-only.
    Commands, streamed output and replies appear there as the bridge prints them.
 4. Device settings lock while running. Devices discovered later wait for the
-   next Start. **Stop** ends the managed clients and the directory API.
-   AgentHost saves devices, ports and options to `AgentHost/settings.json`
+   next Start. **Stop** closes the device tabs, managed clients and directory API.
+   AgentManager saves devices, ports and options to `AgentManager/settings.json`
    under the user's local application data folder on exit. Passwords and
    console history are never included.
 
@@ -494,9 +495,9 @@ Use HTTP/1.1 with a matching localhost or 127.0.0.1 Host header and no Origin.
 The listener returns JSON and closes the connection after one request.
 
 - `GET http://127.0.0.1:8080/status` reports running state, HTTP and encryption
-  settings, address selection, device count and connected count.
+  settings, device count and connected count.
 - `GET http://127.0.0.1:8080/devices` returns a `devices` array with system
-  details, local and remote IP, target IP, port, last report, NAT and encryption
+  details, local and remote IP, per-device `useRemote` and `targetIp`, port, last report, NAT and encryption
   flags, session state and HTTP assignment. `httpUrl` is null unless the
   bridge has started. Use the individual [client API](#client-http-api)
   for commands. Connection state tracks the client process and its startup
@@ -533,17 +534,21 @@ carrier NAT or multiple routers.
 
 ### Remote Share and Remote Connect
 
-AgentHost asks the router for its public IPv4 address on startup, falling
+AgentManager asks the router for its public IPv4 address on startup, falling
 back to an HTTPS request to `api.ipify.org`. The result supplies the remote
 address of locally discovered devices.
 
 **Remote Share** asks for a separate sharing password and uses NATUtils to
 map only its own TCP listener (8081 by default). **Stop Sharing** or closing
-AgentHost releases that mapping. The server's own mappings are independent.
+AgentManager releases that mapping. The server's own mappings are independent.
+Sharing pauses Broadcast and disables Remote Connect and device editing.
+Stopping the share resumes Broadcast if it was checked.
 **Remote Connect** requests a snapshot from the entered host and port.
 Imported rows get local HTTP port assignments and are excluded from subsequent
-shares. Select **Use Remote IP** before Start to use each row's public address
-and the same TCP port. Share never relays commands or supplies login credentials.
+shares. **Use Remote IP** defaults on for imported devices and off for LAN
+devices. Change it on individual rows before Start to mix public and local
+addresses. Both use the same TCP port. Each choice survives rediscovery,
+repeated imports and restarts. Share never relays commands or supplies login credentials.
 
 The basic AHD1 exchange uses a per-share random salt, PBKDF2-HMAC-SHA256
 (600,000 iterations), two fresh challenges, an HMAC-SHA512 client proof
