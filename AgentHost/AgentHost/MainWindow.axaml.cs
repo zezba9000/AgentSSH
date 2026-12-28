@@ -273,7 +273,9 @@ public partial class MainWindow : Window
             foreach (var device in settings.Devices)
             {
                 var pane = new ConsolePane(!settings.Http);
-                Tabs.Items.Add(new TabItem { Header = device.Host, Content = pane });
+                var tab = new TabItem { Header = device.TabTitle, Content = pane };
+                ToolTip.SetTip(tab, device.Info.Name);
+                Tabs.Items.Add(tab);
                 void State(string status)
                 {
                     device.State = status;

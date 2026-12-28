@@ -123,6 +123,9 @@ using (var invalid = Server(FreePort(), "--nat"))
 var config = new Settings();
 var report = new Report("Desktop", 2222, "192.168.1.2", "203.0.113.2", "Linux", "ARM", "GPU", 1234, true, true);
 var first = config.Merge(report, false);
+Check(first.TabTitle == "Deskto...", "Long device tab title");
+Check(new Device { Info = report with { Name = "fedora" } }.TabTitle == "fedora", "Six-character tab title");
+Check(new Device { Info = report with { Name = "mini" } }.TabTitle == "mini", "Short tab title");
 Check(first.HttpPort == 8082, "HTTP range");
 first.HttpPort = 8099;
 config.Merge(report with { LocalIp = "192.168.1.3" }, false);

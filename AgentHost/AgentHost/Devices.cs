@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -30,7 +31,16 @@ internal sealed class Device : INotifyPropertyChanged
     public int HttpPort { get; set; }
     public DateTimeOffset LastSeen { get; set; }
     [JsonIgnore] public string State { get; set; } = "Idle";
-    [JsonIgnore] public string Host => $"{Info.Name}  ·  {Info.Port}";
+    [JsonIgnore]
+    public string TabTitle
+    {
+        get
+        {
+            const int limit = 6;
+            var name = new StringInfo(Info.Name);
+            return name.LengthInTextElements > limit ? name.SubstringByTextElements(0, limit) + "..." : Info.Name;
+        }
+    }
     [JsonIgnore] public string Mode => (Info.Encrypted ? "ENC1" : "Plain") + (Info.NatOpen ? " / NAT" : "");
     [JsonIgnore] public string Memory => Info.RamBytes == 0 ? "Unknown" : $"{Info.RamBytes / 1073741824d:0.#} GiB";
     public event PropertyChangedEventHandler? PropertyChanged;
