@@ -99,7 +99,8 @@ AgentSSH connection. Keep these requirements:
   loop. `--no-discovery` disables it. Discovery is unauthenticated metadata
   only. Preserve the source address and subnet checks and never send passwords.
 - Only `asshd --nat` manages its own exact TCP port mapping. Fail startup
-  on any mismatch, renew the lease and release on shutdown. Never add a
+  on any mismatch, renew the lease and release on shutdown, including Ctrl+C.
+  Keep router I/O in the listener, outside signal handlers. Never add a
   remote mapping command. AgentManager maps only Remote Share via NATUtils.
 - Keep the directory API (8080) and individual HTTP bridges (8082 onward)
   loopback-only. HTTP tabs show native stdout/stderr without input.
@@ -110,6 +111,9 @@ AgentSSH connection. Keep these requirements:
   edited HTTP ports and offline entries. Only Delete or confirmed Clear removes
   rows. Keep settings locked while running. Use Remote IP belongs to each device
   and defaults on for imported devices only. Preserve overrides on refresh.
+  Enable defaults on. Skip disabled devices at Start and retain them in the
+  directory. Merge JSON device lists by identity after validating the full
+  result. Keep passwords, console contents and session state out of saved lists.
   Pause discovery and lock imports and device edits during Remote Share.
 - Run the platform publish script with `test` for native smoke, crypto and
   simulated router tests. Then run `dotnet run --project AgentManager/AgentManager.Tests`.

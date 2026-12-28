@@ -14,7 +14,7 @@ int lan_udp(Connection *socket, const char *ip, unsigned short port);
 int lan_receive(Connection *socket, Endpoint *peer, char *data, int cap);
 int lan_send(Connection *socket, const Endpoint *peer, const char *data, int length);
 int lan_connect(Connection *socket, const Endpoint *peer);
-void lan_watch_stop(void);
+int lan_watch_stop(void);
 #ifndef _WIN32
 void lan_after_fork(void);
 #endif

@@ -127,6 +127,7 @@ using (var invalid = Server(FreePort(), "--nat"))
 var config = new Settings();
 var report = new Report("Desktop", 2222, "192.168.1.2", "203.0.113.2", "Linux", "ARM", "GPU", 1234, true, true);
 var first = config.Merge(report, false);
+Check(first.Enabled, "New devices default to enabled");
 Check(first.TabTitle == "Deskto...", "Long device tab title");
 Check(new Device { Info = report with { Name = "fedora" } }.TabTitle == "fedora", "Six-character tab title");
 Check(new Device { Info = report with { Name = "mini" } }.TabTitle == "mini", "Short tab title");
@@ -139,9 +140,11 @@ Check(!first.UseRemote && first.TargetIp == first.Info.LocalIp, "LAN devices def
 Check(imported.UseRemote && imported.TargetIp == report.RemoteIp, "Imports default to remote IP");
 first.UseRemote = true;
 imported.UseRemote = false;
+imported.Enabled = false;
 config.Merge(first.Info, false);
 config.Merge(report, true);
 Check(first.UseRemote && !imported.UseRemote, "Refresh preserves individual address choices");
+Check(config.EnabledDevices.Single() == first && imported.State == "Disabled", "Keep disabled devices out of Start");
 imported.HttpPort = 8099;
 try { config.ValidatePorts(); throw new Exception("Port collision"); } catch (InvalidOperationException) { }
 imported.HttpPort = 8100;
@@ -151,13 +154,39 @@ try
     // Before per-device selection, only the settings root had a useRemote field.
     File.WriteAllText(file, JsonSerializer.Serialize(new { useRemote = false,
         devices = new[] { new { info = report, imported = true, httpPort = 8099 } } }));
-    Check(Settings.Load(file).Devices.Single().UseRemote, "Existing imports default to remote IP");
+    Check(Settings.Load(file).Devices.Single() is { UseRemote: true, Enabled: true }, "Legacy import defaults");
     config.Save(file);
     config = Settings.Load(file);
     Check(config.Devices.Count == 2 && config.Devices[0].HttpPort == 8099, "Settings round trip");
     Check(config.Devices[0].UseRemote && !config.Devices[1].UseRemote, "Saved address overrides");
+    Check(!config.Devices[1].Enabled, "Saved enable setting");
 }
 finally { File.Delete(file); }
+
+config.HttpStart = 8990;
+var exported = config.ExportDevices();
+var savedText = Encoding.UTF8.GetString(exported);
+Check(!savedText.Contains("\"state\"") && !savedText.Contains("\"apiPort\"") &&
+    !savedText.Contains("\"password\""), "Device lists exclude live state, manager settings and credentials");
+var restored = new Settings { ApiPort = 7000 };
+var other = restored.Merge(report with { Name = "Unrelated" }, false);
+restored.Merge(report, false);
+Check(await restored.LoadDevices(new MemoryStream(exported), token) == 2, "Load device count");
+Check(restored.Devices.Count == 3 && restored.Devices[0] == other && restored.ApiPort == 7000 &&
+    restored.HttpStart == 8990 && restored.Devices[1].Info == first.Info && restored.Devices[1].HttpPort == 8099 &&
+    restored.Devices[1].UseRemote && !restored.Devices[2].UseRemote && !restored.Devices[2].Enabled,
+    "Merge portable list, preserving unrelated devices and addressing choices");
+var snapshot = restored.ExportDevices();
+foreach (var invalid in new[] { "{", "{}", savedText.Replace("8099", "8100"), savedText.Replace("8099", "7000") })
+{
+    try
+    {
+        await restored.LoadDevices(new MemoryStream(Encoding.UTF8.GetBytes(invalid)), token);
+        throw new Exception("Accepted invalid device list");
+    }
+    catch (Exception e) when (e is JsonException or InvalidDataException or InvalidOperationException) { }
+    Check(restored.ExportDevices().SequenceEqual(snapshot), "Invalid load must leave the previous list intact");
+}
 
 int apiPort = FreePort();
 var api = new DirectoryApi(apiPort);
@@ -170,6 +199,9 @@ await using (var listener = new DirectoryServer(IPAddress.Loopback, apiPort, api
     var json = await http.GetFromJsonAsync<JsonElement>(url + "/devices", token);
     Check(json.GetProperty("devices")[0].GetProperty("httpUrl").GetString() == "http://127.0.0.1:8099", "Device URL");
     var rows = json.GetProperty("devices");
+    Check(rows[0].GetProperty("enabled").GetBoolean() && !rows[1].GetProperty("enabled").GetBoolean()
+        && rows[1].GetProperty("state").GetString() == "Disabled" &&
+        rows[1].GetProperty("httpUrl").ValueKind == JsonValueKind.Null, "Disabled API device");
     Check(!json.TryGetProperty("useRemote", out _) && rows[0].GetProperty("useRemote").GetBoolean()
         && !rows[1].GetProperty("useRemote").GetBoolean(), "Per-device IP flags");
     Check(rows[0].GetProperty("targetIp").GetString() == first.Info.RemoteIp &&

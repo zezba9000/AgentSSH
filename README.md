@@ -476,13 +476,21 @@ the native pair. Leave UDP 2222 on loopback available for those tests.
    and device HTTP ports must be unique. **Delete** removes one row and
    **Clear** requires confirmation. Deleted LAN entries stay suppressed until
    Broadcast is toggled or AgentManager restarts. Losing contact never removes a row.
-3. Set **Encrypt** to match the servers. **Start** passes one password to the
+3. Each device starts with **Enable** checked. Uncheck it to keep the row
+   without launching its client or opening its tab. If all rows are disabled,
+   **Start** runs only the directory API and skips the password prompt.
+4. **Save** writes the device list, including **Enable**, **Use Remote IP**,
+   HTTP ports and **HTTP start**, to a JSON file. **Load** adds new devices and
+   updates matches by origin (LAN or remote), system name and TCP port. Other
+   rows stay in place. Invalid lists, duplicate devices or conflicting ports
+   leave the list unchanged.
+5. Set **Encrypt** to match the servers. **Start** passes one password to the
    individual clients through their private process environments. A mismatch
    with a device's advertised encryption mode is reported in that tab.
    Interactive tabs accept single-line commands and Up/Down history.
    **HTTP** launches each client with `--http` and makes its tab read-only.
    Commands, streamed output and replies appear there as the bridge prints them.
-4. Device settings lock while running. Devices discovered later wait for the
+6. Device settings lock while running. Devices discovered later wait for the
    next Start. **Stop** closes the device tabs, managed clients and directory API.
    AgentManager saves devices, ports and options to `AgentManager/settings.json`
    under the user's local application data folder on exit. Passwords and
@@ -497,7 +505,8 @@ The listener returns JSON and closes the connection after one request.
 - `GET http://127.0.0.1:8080/status` reports running state, HTTP and encryption
   settings, device count and connected count.
 - `GET http://127.0.0.1:8080/devices` returns a `devices` array with system
-  details, local and remote IP, per-device `useRemote` and `targetIp`, port, last report, NAT and encryption
+  details, local and remote IP, per-device `enabled`, `useRemote` and `targetIp`,
+  port, last report, NAT and encryption
   flags, session state and HTTP assignment. `httpUrl` is null unless the
   bridge has started. Use the individual [client API](#client-http-api)
   for commands. Connection state tracks the client process and its startup
@@ -520,7 +529,9 @@ A UDP bind failure warns without preventing normal TCP startup.
 
 Only the server operator can request `--nat`. The listener tries NAT-PMP and
 UPnP IGD on the default IPv4 gateway. It requests a finite lease, renews it
-while running and attempts removal on graceful shutdown. A router assigning
+while running and attempts removal on graceful shutdown. Press Ctrl+C to
+stop the listener and remove its mapping. The server reports whether the
+router confirmed removal. A router assigning
 a different port causes cleanup and startup failure. Routers restricted to
 permanent mappings may fail. Choose different `-p` values for machines sharing
 a gateway. Loopback binding cannot be mapped. No HTTP or discovery port is

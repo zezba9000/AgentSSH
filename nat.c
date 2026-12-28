@@ -246,7 +246,11 @@ int nat_maintain(void)
 
 void nat_stop(void)
 {
-    if (active && !(pmp ? pmp_request(1) : upnp_request(1)))
-        fputs("Cannot confirm NAT mapping removal.\n", stderr);
+    if (!active) return;
     active = 0;
+    fprintf(stderr, "Removing NAT mapping for TCP port %u...\n", (unsigned int)port);
+    if (pmp ? pmp_request(1) : upnp_request(1))
+        fputs("NAT mapping removed.\n", stderr);
+    else
+        fputs("Cannot confirm NAT mapping removal.\n", stderr);
 }

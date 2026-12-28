@@ -84,39 +84,44 @@
     </Border>
     <Border Grid.Row="2" Classes="panel" MinHeight="185" ClipToBounds="True">
       <Grid RowDefinitions="Auto,Auto,*,Auto">
-        <Grid Margin="16,10" ColumnDefinitions="Auto,*,Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="10">
+        <Grid Margin="16,10" ColumnDefinitions="Auto,Auto,Auto,*,Auto,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="10">
           <TextBlock x:Name="CountLabel" FontSize="17" FontWeight="SemiBold" Text="Devices"/>
-          <TextBlock Grid.Column="2" Classes="dim" Text="HTTP start"/>
-          <TextBox Grid.Column="3" x:Name="HttpStart" Classes="port" ToolTip.Tip="First HTTP port to assign to new devices."/>
-          <TextBlock Grid.Column="4" Margin="12,0,0,0" Classes="dim" Text="Selected HTTP port"/>
-          <TextBox Grid.Column="5" x:Name="DevicePort" Classes="port"/>
-          <Button Grid.Column="6" x:Name="DeleteButton" Content="Delete"/>
-          <Button Grid.Column="7" x:Name="ClearButton" Content="Clear"/>
+          <Button Grid.Column="1" x:Name="SaveButton" Content="Save" Margin="8,0,0,0" ToolTip.Tip="Save the device list to a JSON file."/>
+          <Button Grid.Column="2" x:Name="LoadButton" Content="Load" ToolTip.Tip="Add or update devices from a JSON file."/>
+          <TextBlock Grid.Column="4" Classes="dim" Text="HTTP start"/>
+          <TextBox Grid.Column="5" x:Name="HttpStart" Classes="port" ToolTip.Tip="First HTTP port to assign to new devices."/>
+          <TextBlock Grid.Column="6" Margin="12,0,0,0" Classes="dim" Text="Selected HTTP port"/>
+          <TextBox Grid.Column="7" x:Name="DevicePort" Classes="port"/>
+          <Button Grid.Column="8" x:Name="DeleteButton" Content="Delete"/>
+          <Button Grid.Column="9" x:Name="ClearButton" Content="Clear"/>
         </Grid>
-        <Grid Grid.Row="1" Margin="18,2,18,8" ColumnDefinitions="1.25*,*,*,104,56,62,106,110" ColumnSpacing="8">
-          <TextBlock Classes="dim" Text="System"/>
-          <TextBlock Grid.Column="1" Classes="dim" Text="Local IP"/>
-          <TextBlock Grid.Column="2" Classes="dim" Text="Remote IP"/>
-          <TextBlock Grid.Column="3" Classes="dim" Text="Use Remote IP" HorizontalAlignment="Center"/>
-          <TextBlock Grid.Column="4" Classes="dim" Text="Port"/>
-          <TextBlock Grid.Column="5" Classes="dim" Text="HTTP"/>
-          <TextBlock Grid.Column="6" Classes="dim" Text="Transport"/>
-          <TextBlock Grid.Column="7" Classes="dim" Text="Session"/>
+        <Grid Grid.Row="1" Margin="18,2,18,8" ColumnDefinitions="52,1.25*,*,*,100,50,58,92,106" ColumnSpacing="8">
+          <TextBlock Classes="dim" Text="Enable" HorizontalAlignment="Center"/>
+          <TextBlock Grid.Column="1" Classes="dim" Text="System"/>
+          <TextBlock Grid.Column="2" Classes="dim" Text="Local IP"/>
+          <TextBlock Grid.Column="3" Classes="dim" Text="Remote IP"/>
+          <TextBlock Grid.Column="4" Classes="dim" Text="Use Remote IP" HorizontalAlignment="Center"/>
+          <TextBlock Grid.Column="5" Classes="dim" Text="Port"/>
+          <TextBlock Grid.Column="6" Classes="dim" Text="HTTP"/>
+          <TextBlock Grid.Column="7" Classes="dim" Text="Transport"/>
+          <TextBlock Grid.Column="8" Classes="dim" Text="Session"/>
         </Grid>
         <ListBox Grid.Row="2" x:Name="Devices" Background="#131C27" BorderThickness="0"
                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="local:Device">
-              <Grid ColumnDefinitions="1.25*,*,*,104,56,62,106,110" ColumnSpacing="8">
-                <TextBlock Text="{Binding Info.Name}" FontWeight="SemiBold"/>
-                <TextBlock Grid.Column="1" Text="{Binding Info.LocalIp}"/>
-                <TextBlock Grid.Column="2" Text="{Binding Info.RemoteIp}"/>
-                <CheckBox Grid.Column="3" HorizontalAlignment="Center" MinWidth="0" MinHeight="0"
+              <Grid ColumnDefinitions="52,1.25*,*,*,100,50,58,92,106" ColumnSpacing="8">
+                <CheckBox HorizontalAlignment="Center" MinWidth="0" MinHeight="0"
+                          IsChecked="{Binding Enabled, Mode=TwoWay}" AutomationProperties.Name="Enable"/>
+                <TextBlock Grid.Column="1" Text="{Binding Info.Name}" FontWeight="SemiBold"/>
+                <TextBlock Grid.Column="2" Text="{Binding Info.LocalIp}"/>
+                <TextBlock Grid.Column="3" Text="{Binding Info.RemoteIp}"/>
+                <CheckBox Grid.Column="4" HorizontalAlignment="Center" MinWidth="0" MinHeight="0"
                           IsChecked="{Binding UseRemote, Mode=TwoWay}" AutomationProperties.Name="Use Remote IP"/>
-                <TextBlock Grid.Column="4" Text="{Binding Info.Port}"/>
-                <TextBlock Grid.Column="5" Text="{Binding HttpPort}"/>
-                <TextBlock Grid.Column="6" Text="{Binding Mode}" Classes="dim"/>
-                <TextBlock Grid.Column="7" Text="{Binding State}" Classes="key"/>
+                <TextBlock Grid.Column="5" Text="{Binding Info.Port}"/>
+                <TextBlock Grid.Column="6" Text="{Binding HttpPort}"/>
+                <TextBlock Grid.Column="7" Text="{Binding Mode}" Classes="dim"/>
+                <TextBlock Grid.Column="8" Text="{Binding State}" Classes="key"/>
               </Grid>
             </DataTemplate>
           </ListBox.ItemTemplate>

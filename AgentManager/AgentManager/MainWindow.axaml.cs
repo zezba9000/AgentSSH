@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Input.Platform;
+using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 
 namespace AgentManager;
@@ -60,6 +61,8 @@ public partial class MainWindow : Window
         ShareButton.Click += async (_, _) => await (shareOperation = ToggleShare());
         CopyAddress.Click += async (_, _) => await CopyShareAddress();
         ConnectButton.Click += async (_, _) => await Import();
+        SaveButton.Click += async (_, _) => await DeviceFile(save: true);
+        LoadButton.Click += async (_, _) => await DeviceFile(save: false);
         DeleteButton.Click += (_, _) => { if (Selected != null) Remove([Selected]); };
         ClearButton.Click += async (_, _) =>
         {
@@ -187,6 +190,7 @@ public partial class MainWindow : Window
         StopButton.IsEnabled = server != null;
         DevicePort.IsEnabled = DeleteButton.IsEnabled = selected != null && editable;
         ClearButton.IsEnabled = count != 0 && editable;
+        SaveButton.IsEnabled = LoadButton.IsEnabled = editable;
         SharePort.IsEnabled = HttpStart.IsEnabled = editable;
         ShareButton.IsEnabled = !busy && (!locked || server != null || share != null);
         ShareButton.Content = share == null ? "Remote Share" : "Stop Sharing";
@@ -197,6 +201,61 @@ public partial class MainWindow : Window
     }
 
     private static string Key(Report info) => $"{info.Name}:{info.Port}";
+
+    private static readonly FilePickerFileType DeviceFileType = new("AgentManager device list")
+    {
+        Patterns = ["*.json"], MimeTypes = ["application/json"], AppleUniformTypeIdentifiers = ["public.json"]
+    };
+
+    private async Task DeviceFile(bool save)
+    {
+        if (locked || Sharing) return;
+        ReadSettings();
+        locked = true;
+        scan?.Cancel();
+        Refresh();
+        try
+        {
+            if (save)
+            {
+                Validate();
+                var data = settings.ExportDevices();
+                using var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+                {
+                    Title = "Save device list", SuggestedFileName = "devices.json", DefaultExtension = "json",
+                    FileTypeChoices = [DeviceFileType], ShowOverwritePrompt = true
+                });
+                if (file == null) return;
+                await using (var stream = await file.OpenWriteAsync())
+                {
+                    if (stream.CanSeek) stream.SetLength(0);
+                    await stream.WriteAsync(data);
+                }
+                Log($"Saved {settings.Devices.Count} devices to {file.Name}.");
+            }
+            else
+            {
+                var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+                {
+                    Title = "Load device list", FileTypeFilter = [DeviceFileType], AllowMultiple = false
+                });
+                using var file = files.FirstOrDefault();
+                if (file == null) return;
+                await using var stream = await file.OpenReadAsync();
+                int count = await settings.LoadDevices(stream, lifetime.Token);
+                int selected = Devices.SelectedIndex;
+                Devices.ItemsSource = settings.Devices;
+                HttpStart.Text = settings.HttpStart.ToString();
+                if (settings.Devices.Count > 0) Devices.SelectedIndex = Math.Max(0, selected);
+                foreach (var d in settings.Devices.Where(d => !d.Imported)) removed.Remove(Key(d.Info));
+                Selection();
+                Log($"Loaded {count} devices from {file.Name}.");
+                Save();
+            }
+        }
+        catch (Exception e) { Log($"Could not {(save ? "save" : "load")} device list. {e.Message}"); }
+        finally { locked = false; Scan(); Refresh(); }
+    }
 
     private void Remove(Device[] devices)
     {
@@ -263,11 +322,12 @@ public partial class MainWindow : Window
             Scan();
             Refresh();
             Save();
-            string? executable = settings.Devices.Count == 0 ? null : AsshClient.Locate();
+            var enabled = settings.EnabledDevices.ToArray();
+            string? executable = enabled.Length == 0 ? null : AsshClient.Locate();
             string password = "";
             if (executable != null)
             {
-                var hosts = settings.Devices.Select(d =>
+                var hosts = enabled.Select(d =>
                     $"{d.Info.Name}   {d.TargetIp}:{d.Info.Port}");
                 var reply = await Dialogs.Ask(this, "Start sessions",
                     (settings.Encrypt ? "ENC1 enabled." : "Cleartext mode sends your password and commands unencrypted.") +
@@ -279,7 +339,7 @@ public partial class MainWindow : Window
             directory.Update(settings);
             server = new(IPAddress.Loopback, settings.ApiPort, directory.Handle, Log);
             api = directory;
-            foreach (var device in settings.Devices)
+            foreach (var device in enabled)
             {
                 var pane = new ConsolePane(!settings.Http);
                 var tab = new TabItem { Header = device.TabTitle, Content = pane };
@@ -306,7 +366,7 @@ public partial class MainWindow : Window
             }
             Tabs.SelectedIndex = clients.Count > 0 ? 1 : 0;
             Scan();
-            Log(settings.Http ? "HTTP bridges enabled. Session tabs are read-only." : "Directory API started.");
+            Log(settings.Http && enabled.Length != 0 ? "HTTP bridges enabled. Session tabs are read-only." : "Directory API started.");
         }
         catch (Exception e) { Log(e.Message); }
         finally

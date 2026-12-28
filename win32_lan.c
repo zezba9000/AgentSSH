@@ -24,8 +24,13 @@ static BOOL WINAPI on_stop(DWORD event)
     if (event == CTRL_CLOSE_EVENT) Sleep(4500);
     return TRUE;
 }
-void lan_watch_stop(void) { SetConsoleCtrlHandler(on_stop, TRUE); }
-int lan_stopped(void) { return stopped != 0; }
+int lan_watch_stop(void)
+{
+    /* A parent can pass down an instruction to ignore Ctrl+C. Install our
+     * handler before enabling delivery, and leave socket I/O to the listener. */
+    return SetConsoleCtrlHandler(on_stop, TRUE) && SetConsoleCtrlHandler(NULL, FALSE);
+}
+int lan_stopped(void) { return InterlockedCompareExchange(&stopped, 0, 0) != 0; }
 
 static int interface_address(DWORD index, const char *bind_ip, DWORD peer, char *local)
 {

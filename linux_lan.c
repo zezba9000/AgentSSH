@@ -31,11 +31,19 @@ static int discovery_fd = -1;
 static volatile sig_atomic_t stopped;
 static void on_stop(int sig) { (void)sig; stopped = 1; }
 static int watching;
-void lan_watch_stop(void)
+int lan_watch_stop(void)
 {
+    struct sigaction action = {0};
+    sigset_t signals;
+    action.sa_handler = on_stop;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGINT, &action, NULL) || sigaction(SIGTERM, &action, NULL)) return 0;
+    sigemptyset(&signals);
+    sigaddset(&signals, SIGINT);
+    sigaddset(&signals, SIGTERM);
+    if (sigprocmask(SIG_UNBLOCK, &signals, NULL)) return 0;
     watching = 1;
-    signal(SIGINT, on_stop);
-    signal(SIGTERM, on_stop);
+    return 1;
 }
 
 /* The session and its macOS parent watcher must not keep the UDP socket

@@ -81,7 +81,7 @@ internal sealed class DirectoryApi(int port)
         {
             d.Info.Name, d.Info.Port, d.Info.LocalIp, d.Info.RemoteIp, d.Info.Os, d.Info.Cpu,
             d.Info.Gpu, d.Info.RamBytes, d.Info.Encrypted, d.Info.NatOpen, d.HttpPort, d.Imported,
-            d.State, d.LastSeen, connected = d.State == "Connected",
+            d.Enabled, d.State, d.LastSeen, connected = d.State == "Connected",
             d.UseRemote, d.TargetIp,
             httpUrl = settings.Http && d.State == "Connected" ? $"http://127.0.0.1:{d.HttpPort}" : null
         }).ToArray();

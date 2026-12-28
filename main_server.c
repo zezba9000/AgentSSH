@@ -133,7 +133,12 @@ int main(int argc, char **argv)
     }
     if (nat) {
         if (!encrypt) fputs("Warning: --nat exposes cleartext password and commands to the network.\n", stderr);
-        lan_watch_stop();
+        if (!lan_watch_stop()) {
+            fputs("Cannot map the NAT port without a shutdown handler.\n", stderr);
+            net_close(&listener);
+            net_cleanup();
+            return 1;
+        }
         if (!parse_number(port, 65535, &number) || !nat_start(address, (unsigned short)number)) {
             fprintf(stderr, "Cannot map TCP port %s to the same public NAT port.\n", port);
             net_close(&listener);
@@ -155,9 +160,10 @@ int main(int argc, char **argv)
             fputs("NAT lease expired.\n", stderr);
             break;
         }
-        if (!net_wait(watch, 1 + discover, ready, nat ? 500 : -1)) break;
+        if (lan_stopped() || !net_wait(watch, 1 + discover, ready, nat ? 200 : -1)) break;
+        if (lan_stopped()) break;
         if (discover && ready[1]) discovery_reply(&discovery, address, port, encrypt, nat);
-        if (!ready[0]) continue;
+        if (!ready[0] || lan_stopped()) continue;
         if (!net_accept(&listener, &client)) break;
         /* 1: another process serves this client, 2: this is that process. */
         role = host_session(&listener, &client, password);
@@ -167,8 +173,10 @@ int main(int argc, char **argv)
     }
     if (!lan_stopped()) fputs("Server listener stopped.\n", stderr);
     if (discover) net_close(&discovery);
-    if (nat) nat_stop();
     net_close(&listener);
+    /* Only the listener owns the mapping. Keep networking initialized until
+     * the gateway has had a chance to acknowledge deletion. */
+    if (nat) nat_stop();
     net_cleanup();
     return lan_stopped() ? 0 : 1;
 }

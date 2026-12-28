@@ -107,6 +107,7 @@ int main(void)
     assert(!nat_start("192.168.3.8", 2222));
     assert(nat_start("0.0.0.0", 2222) && nat_maintain());
     nat_stop();
+    nat_stop(); /* Additional shutdown notifications must not delete twice. */
     assert(adds == 1 && deletes == 1);
     alternate = 1;
     assert(!nat_start("0.0.0.0", 2222));
@@ -114,6 +115,7 @@ int main(void)
     assert(adds == 2 && deletes == 2);
     use_upnp = 1;
     assert(nat_start("192.168.2.8", 2222));
+    nat_stop();
     nat_stop();
     assert(adds == 3 && deletes == 3);
     fail = 1;
