@@ -270,7 +270,6 @@ public partial class MainWindow : Window
             directory.Update(settings);
             server = new(IPAddress.Loopback, settings.ApiPort, directory.Handle, Log);
             api = directory;
-            while (Tabs.Items.Count > 1) Tabs.Items.RemoveAt(1);
             foreach (var device in settings.Devices)
             {
                 var pane = new ConsolePane(!settings.Http);
@@ -318,6 +317,8 @@ public partial class MainWindow : Window
         await listener.DisposeAsync();
         await Task.WhenAll(clients.Select(c => c.Completion));
         clients.Clear();
+        Tabs.SelectedIndex = 0;
+        while (Tabs.Items.Count > 1) Tabs.Items.RemoveAt(Tabs.Items.Count - 1);
         foreach (var device in settings.Devices) { device.State = "Idle"; device.Refresh(); }
         locked = false;
         SyncAddresses();
