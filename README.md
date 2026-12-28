@@ -543,7 +543,10 @@ map only its own TCP listener (8081 by default). **Stop Sharing** or closing
 AgentManager releases that mapping. The server's own mappings are independent.
 Sharing pauses Broadcast and disables Remote Connect and device editing.
 Stopping the share resumes Broadcast if it was checked.
-**Remote Connect** requests a snapshot from the entered host and port.
+Use **Copy address** beside the active share to copy the public IP and port
+as a single address, such as `203.0.113.10:8081`. Paste it into **Remote Connect**
+and enter the sharing password separately. Host names and `tcp://host:port`
+are also accepted. Omitting the port uses the configured share port.
 Imported rows get local HTTP port assignments and are excluded from subsequent
 shares. **Use Remote IP** defaults on for imported devices and off for LAN
 devices. Change it on individual rows before Start to mix public and local

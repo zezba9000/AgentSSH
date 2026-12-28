@@ -182,11 +182,19 @@ await using (var listener = new DirectoryServer(IPAddress.Loopback, apiPort, api
 }
 
 int sharePort = FreePort();
+Check(Dialogs.TryParseAddress("  tcp://example.org:9400/  ", 8081, out var dns, out var customPort)
+    && dns == "example.org" && customPort == 9400, "Share URL with custom port");
+Check(Dialogs.TryParseAddress("example.org", 9021, out _, out var fallback) && fallback == 9021,
+    "Host without port uses configured share port");
+foreach (string invalid in new[] { "", ":8081", "host:", "host:0", "host:65536", "host:abc",
+    "user@host:8081", "host:8081/path", "host:8081?test", "203.0.113.10:82:83" })
+    Check(!Dialogs.TryParseAddress(invalid, 8081, out _, out _), $"Invalid share address accepted: {invalid}");
 using var directory = new RemoteDirectory("directory-only");
 directory.Update(config);
 await using (var share = new DirectoryServer(IPAddress.Loopback, sharePort, directory.Handle, Console.WriteLine))
 {
-    var list = await RemoteDirectory.Fetch("127.0.0.1", sharePort, "directory-only", token);
+    Check(Dialogs.TryParseAddress($"127.0.0.1:{sharePort}", 8081, out var host, out var port), "Share address");
+    var list = await RemoteDirectory.Fetch(host, port, "directory-only", token);
     Check(list.Length == 1 && list[0] == first.Info, "Share only local reports");
     try
     {

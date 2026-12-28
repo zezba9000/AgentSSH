@@ -6,6 +6,7 @@ using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Controls;
+using Avalonia.Input.Platform;
 using Avalonia.Threading;
 
 namespace AgentManager;
@@ -57,6 +58,7 @@ public partial class MainWindow : Window
         StartButton.Click += async (_, _) => await Start();
         StopButton.Click += async (_, _) => await (stopping = Stop());
         ShareButton.Click += async (_, _) => await (shareOperation = ToggleShare());
+        CopyAddress.Click += async (_, _) => await CopyShareAddress();
         ConnectButton.Click += async (_, _) => await Import();
         DeleteButton.Click += (_, _) => { if (Selected != null) Remove([Selected]); };
         ClearButton.Click += async (_, _) =>
@@ -96,12 +98,13 @@ public partial class MainWindow : Window
             LocalLabel.Text = "Local IP   " + (ips.FirstOrDefault() ?? "Unavailable");
             ToolTip.SetTip(LocalLabel, string.Join("\n", ips));
             publicIp = await Task.Run(() => Discovery.PublicIpAsync(lifetime.Token));
-            RemoteLabel.Text = "Remote IP   " + publicIp;
+            RemoteLabel.Text = publicIp;
+            UpdateShareAddress();
             if (!locked || server != null) SyncAddresses();
         }
         catch (Exception e)
         {
-            RemoteLabel.Text = "Remote IP   Unavailable";
+            RemoteLabel.Text = "Unavailable";
             Log("Public address lookup failed. " + e.Message);
         }
     }
@@ -187,7 +190,7 @@ public partial class MainWindow : Window
         SharePort.IsEnabled = HttpStart.IsEnabled = editable;
         ShareButton.IsEnabled = !busy && (!locked || server != null || share != null);
         ShareButton.Content = share == null ? "Remote Share" : "Stop Sharing";
-        ShareStatus.Text = share == null ? "" : $"Sharing on {(publicIp == "" ? "TCP" : publicIp)}:{settings.SharePort}";
+        UpdateShareAddress();
         Status.Text = api == null ? "Stopped" :
             $"{settings.Devices.Count(d => d.State == "Connected")} connected   ·   HTTP  127.0.0.1:{settings.ApiPort}";
         api?.Update(settings);
@@ -335,9 +338,28 @@ public partial class MainWindow : Window
         Log("Sessions and directory API stopped.");
     }
 
+    private void UpdateShareAddress()
+    {
+        ShareStatus.IsVisible = share != null;
+        CopyAddress.IsVisible = share != null && publicIp.Length != 0;
+        ShareAddress.Text = publicIp.Length == 0 ? $"TCP port {settings.SharePort}" : $"{publicIp}:{settings.SharePort}";
+    }
+
+    private async Task CopyShareAddress()
+    {
+        if (share == null || publicIp.Length == 0) return;
+        try
+        {
+            if (Clipboard == null) throw new InvalidOperationException("Clipboard unavailable.");
+            await Clipboard.SetTextAsync(ShareAddress.Text);
+            Log("Share address copied.");
+        }
+        catch (Exception e) { Log("Could not copy share address. " + e.Message); }
+    }
+
     private async Task Import()
     {
-        var reply = await Dialogs.Ask(this, "Remote Connect", "Enter the sharing host, port and sharing password.",
+        var reply = await Dialogs.Ask(this, "Remote Connect", "Paste the share address and enter the sharing password.",
             "Connect", remotePort: settings.SharePort);
         if (reply == null) return;
         locked = true;
