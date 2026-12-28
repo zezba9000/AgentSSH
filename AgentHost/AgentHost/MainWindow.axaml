@@ -2,6 +2,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="using:AgentHost"
         x:Class="AgentHost.MainWindow" Title="AgentHost"
+        Icon="/Assets/AgentHost.png"
         Width="1150" Height="800" MinWidth="1000" MinHeight="660"
         Background="#10161F" RequestedThemeVariant="Dark" FontSize="14"
         WindowStartupLocation="CenterScreen">
@@ -19,9 +20,7 @@
   </Window.Styles>
   <Grid Margin="22,14" RowDefinitions="Auto,Auto,*,10,1.15*,Auto">
     <Grid ColumnDefinitions="Auto,Auto,*,Auto,Auto" ColumnSpacing="18" Margin="0,0,0,14">
-      <Border Background="#74E6C9" CornerRadius="8" Width="36" Height="36">
-        <TextBlock Text="&gt;_" FontSize="18" FontWeight="Bold" Foreground="#102723" HorizontalAlignment="Center"/>
-      </Border>
+      <Image Source="/Assets/AgentHost.png" Width="36" Height="36" RenderOptions.BitmapInterpolationMode="HighQuality"/>
       <TextBlock Grid.Column="1" Text="AgentHost" FontSize="23" FontWeight="SemiBold"/>
       <TextBlock Grid.Column="3" Classes="dim" x:Name="LocalLabel" Text="Local IP   —"/>
       <TextBlock Grid.Column="4" Classes="dim" x:Name="RemoteLabel" Text="Remote IP   Checking…"/>

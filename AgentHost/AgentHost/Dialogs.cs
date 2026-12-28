@@ -18,7 +18,7 @@ internal static class Dialogs
         var body = new StackPanel { Margin = new Thickness(24), Spacing = 12 };
         var dialog = new Window
         {
-            Title = title, Content = body, Width = 480, SizeToContent = SizeToContent.Height,
+            Title = title, Icon = owner.Icon, Content = body, Width = 480, SizeToContent = SizeToContent.Height,
             CanResize = false, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             RequestedThemeVariant = ThemeVariant.Dark
         };
