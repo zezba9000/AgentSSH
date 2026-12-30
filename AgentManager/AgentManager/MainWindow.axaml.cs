@@ -5,8 +5,11 @@ using System.Linq;
 using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input.Platform;
+using Avalonia.Layout;
+using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 
@@ -26,6 +29,7 @@ public partial class MainWindow : Window
     private Task shareOperation = Task.CompletedTask, stopping = Task.CompletedTask;
     private bool locked, busy, closing, closed, loading = true;
     private string publicIp = "";
+    private string? sessionPassword;
     private string saveFile = Settings.FileName;
     private Device? Selected => Devices.SelectedItem as Device;
     private bool Sharing => busy || share != null;
@@ -339,32 +343,9 @@ public partial class MainWindow : Window
             directory.Update(settings);
             server = new(IPAddress.Loopback, settings.ApiPort, directory.Handle, Log);
             api = directory;
-            foreach (var device in enabled)
-            {
-                var pane = new ConsolePane(!settings.Http);
-                var tab = new TabItem { Header = device.TabTitle, Content = pane };
-                ToolTip.SetTip(tab, device.Info.Name);
-                Tabs.Items.Add(tab);
-                void State(string status)
-                {
-                    device.State = status;
-                    device.Refresh();
-                    pane.Ready(status == "Connected");
-                    Refresh();
-                }
-                State("Connecting");
-                try
-                {
-                    pane.Client = new AsshClient(executable!, device, settings, password, pane.Append, State);
-                    clients.Add(pane.Client);
-                }
-                catch (Exception e)
-                {
-                    pane.Append(e.Message + "\n");
-                    State("Failed");
-                }
-            }
-            Tabs.SelectedIndex = clients.Count > 0 ? 1 : 0;
+            sessionPassword = password;
+            foreach (var device in enabled) AddDeviceTab(device, executable!);
+            Tabs.SelectedIndex = enabled.Length > 0 ? 1 : 0;
             Scan();
             Log(settings.Http && enabled.Length != 0 ? "HTTP bridges enabled. Session tabs are read-only." : "Directory API started.");
         }
@@ -376,10 +357,83 @@ public partial class MainWindow : Window
         }
     }
 
+    private void AddDeviceTab(Device device, string executable)
+    {
+        // Freeze the destination approved in the password dialog across discovery updates.
+        var target = new Device { Info = device.Info, UseRemote = device.UseRemote, HttpPort = device.HttpPort };
+        var listener = server;
+        var pane = new ConsolePane(!settings.Http);
+        var retry = new Button
+        {
+            Classes = { "reconnect" },
+            Content = new PathIcon { Data = Geometry.Parse(
+                "M21 3V11H13L16.9 7.1A7 7 0 1 0 18.8 14H21.9A10 10 0 1 1 19 5Z") }
+        };
+        AutomationProperties.SetName(retry, $"Reconnect {device.Info.Name}");
+        ToolTip.SetTip(retry, $"Restart the client for {device.Info.Name} and interrupt any running commands");
+        var header = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 6,
+            Children = { new TextBlock { Text = device.TabTitle }, retry }
+        };
+        var tab = new TabItem { Classes = { "device" }, Header = header, Content = pane };
+        ToolTip.SetTip(tab, device.Info.Name);
+        Tabs.Items.Add(tab);
+
+        void State(string status)
+        {
+            device.State = status;
+            device.Refresh();
+            pane.Ready(status == "Connected");
+            Refresh();
+        }
+
+        void Launch()
+        {
+            if (server != listener || closing || sessionPassword == null) return;
+            State("Connecting");
+            try
+            {
+                pane.Client = new AsshClient(executable, target, settings, sessionPassword, pane.Append, State);
+                clients.Add(pane.Client);
+            }
+            catch (Exception e)
+            {
+                pane.Append(e.Message + "\n");
+                State("Failed");
+            }
+        }
+
+        retry.Click += async (_, e) =>
+        {
+            e.Handled = true;
+            if (!retry.IsEnabled || server != listener || closing) return;
+            retry.IsEnabled = false;
+            try
+            {
+                pane.Append("\nRestarting this client…\n");
+                State("Reconnecting");
+                if (pane.Client is { } old)
+                {
+                    old.Stop();
+                    // Wait for the old HTTP listener and its output callbacks to finish.
+                    await old.Completion;
+                    clients.Remove(old);
+                    pane.Client = null;
+                }
+                Launch();
+            }
+            catch (Exception error) { pane.Append(error.Message + "\n"); State("Failed"); }
+            finally { retry.IsEnabled = true; }
+        };
+        Launch();
+    }
+
     private async Task Stop()
     {
         if (server == null) return;
         var listener = server;
+        sessionPassword = null;
         scan?.Cancel();
         server = null;
         api = null;

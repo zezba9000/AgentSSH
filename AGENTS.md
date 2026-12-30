@@ -56,6 +56,7 @@ Old targets have no threads, so do not add any. Concurrency comes from processes
 
 - The server serves each client in its own process through `host_session`: Linux and macOS fork, and the Windows listener starts another `asshd.exe` with the internal `--session` option and hands it the socket and password through a private pipe. A port without processes returns 0 and serves one client at a time.
 - The HTTP bridge is a single `select`/`poll` loop (`pump` in `http.c`, `net_wait` in the platform code) over its HTTP clients and up to 16 server sessions, one for each running request.
+- Established shell and HTTP clients watch idle sockets and retry lost connections after five seconds with the original login settings. Keep healthy HTTP sessions available. Never replay interrupted commands or transfers. Initial startup failures and one-shot commands still exit.
 - `OUT` frames are not negotiated: a server with `output=stream` in `status` always sends them, so the client and server are updated together. Add new abilities to the `status` line so a client can check before using them, as `pull`/`push` do for `replace,tree`.
 
 ## Encryption
@@ -107,6 +108,9 @@ AgentSSH connection. Keep these requirements:
   Interactive tabs use redirected stdin. One masked password applies to all
   clients at Start. Never persist passwords. Remote Share (8081) uses its
   own password and exports only local device reports.
+- Refresh on a device tab restarts only its client using the approved target.
+  Wait for the old process to exit before reusing its HTTP port. Stop must
+  cancel retries and release the in-memory password.
 - Device identity is system name and TCP port within each origin. Preserve
   edited HTTP ports and offline entries. Only Delete or confirmed Clear removes
   rows. Keep settings locked while running. Use Remote IP belongs to each device

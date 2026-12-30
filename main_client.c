@@ -47,20 +47,37 @@ void display_end(Display *display, int ok, const char *output)
     if (!display->written || *output) display_reply(ok, output);
 }
 
-int open_session(Connection *server, const char *host, const char *port,
-                 const char *password, int encrypt)
+int open_session(Connection *server, const Login *login, int retry)
 {
-    if (!net_connect(server, host, port)) {
-        fprintf(stderr, "Cannot connect to %s:%s.\n", host, port);
+    if (!net_connect(server, login->host, login->port, retry)) {
+        fprintf(stderr, "Cannot connect to %s:%s.\n", login->host, login->port);
         return 0;
     }
     /* Only the handshake is timed. A remote command may run for a long time. */
-    if (net_timeout(server, 10000) && client_handshake(server, password, encrypt) &&
+    if (net_timeout(server, 10000) && client_handshake(server, login->password, login->encrypt) &&
         net_timeout(server, 0)) return 1;
     fputs("AgentSSH handshake failed. Check the password and --encrypt on both peers.\n",
           stderr);
     net_close(server);
     return 0;
+}
+
+/* AgentManager also watches these two diagnostic lines on stderr. */
+uint64_t retry_later(void)
+{
+    fputs("AgentSSH: reconnecting in 5 seconds.\n", stderr);
+    return net_millis() + 5000;
+}
+
+int retry_wait(uint64_t deadline)
+{
+    uint64_t now = net_millis();
+    return now >= deadline ? 0 : (int)(deadline - now);
+}
+
+void reconnected(void)
+{
+    fputs("AgentSSH: reconnected.\n", stderr);
 }
 
 static int run(Connection *server, const char *command)
@@ -76,22 +93,48 @@ static int run(Connection *server, const char *command)
     return ok ? 0 : 2;
 }
 
-static int interactive(Connection *server)
+static int interactive(const Login *login)
 {
+    Connection server;
+    uint64_t retry_at = 0;
     char line[COMMAND_MAX + 4];
     int first = 1;
-    if (run(server, "shell")) return 1;
+    /* Do not hide another piped line from the platform input wait. */
+    setvbuf(stdin, NULL, _IONBF, 0);
+    if (!open_session(&server, login, 0)) return 1;
+    if (run(&server, "shell")) {
+        net_close(&server);
+        return 1;
+    }
     for (;;) {
         const char *command = line;
         size_t n = 0;
         int ch, invalid = 0;
-        fputs("assh> ", stdout);
-        fflush(stdout);
+        if (retry_at) {
+            /* Keep exit, quit and EOF working while disconnected. */
+            if (net_wait_input(NULL, retry_wait(retry_at)) <= 0) {
+                if (open_session(&server, login, 1)) {
+                    retry_at = 0;
+                    reconnected();
+                    puts("New session in the server's starting directory.");
+                } else retry_at = retry_later();
+                continue;
+            }
+        } else {
+            fputs("assh> ", stdout);
+            fflush(stdout);
+            if (net_wait_input(&server, -1) < 0) {
+                putchar('\n');
+                net_close(&server);
+                retry_at = retry_later();
+                continue;
+            }
+        }
         while ((ch = getchar()) != EOF && ch != '\n') {
             if (!ch || n == sizeof(line) - 1) invalid = 1;
             else line[n++] = (char)ch;
         }
-        if (ch == EOF && !n) return 0;
+        if (ch == EOF && !n) break;
         line[n] = '\0';
         /* Windows PowerShell may prefix redirected UTF-8 input with a BOM. */
         if (first && !strncmp(line, "\xef\xbb\xbf", 3)) command += 3;
@@ -101,9 +144,17 @@ static int interactive(Connection *server)
             continue;
         }
         if (!*command) continue;
-        if (!strcmp(command, "exit") || !strcmp(command, "quit")) return 0;
-        if (run(server, command) == 1) return 1;
+        if (!strcmp(command, "exit") || !strcmp(command, "quit")) break;
+        if (retry_at) {
+            fputs("Disconnected. Command not sent.\n", stderr);
+        } else if (run(&server, command) == 1) {
+            /* The server may already have run this command. Discard the line. */
+            net_close(&server);
+            retry_at = retry_later();
+        }
     }
+    if (!retry_at) net_close(&server);
+    return 0;
 }
 
 static int join_args(int argc, char **argv, char *command)
@@ -136,6 +187,7 @@ static void usage(void)
          "Files: pull [-f] [-r] REMOTE [LOCAL] or push [-f] [-r] LOCAL [REMOTE].\n"
          "       -f replaces existing files, -r copies a directory.\n"
          "Default port " ASSH_PORT ". Omit COMMAND to enter the portable shell.\n"
+         "Shell and HTTP reconnect after 5 seconds on disconnect. Commands are never replayed.\n"
          "Password required: enter it when prompted or set ASSH_PASSWORD.\n"
          "Use --encrypt on both peers for encrypted AgentSSH. Default: cleartext.");
 }
@@ -145,7 +197,7 @@ int main(int argc, char **argv)
     const char *host, *port = ASSH_PORT, *http_port = NULL;
     const char *password;
     char command[COMMAND_MAX + 1] = "";
-    Connection server;
+    Login login;
     int i = 2, result = 1, encrypt = 0;
     if (argc > 1 && !strcmp(argv[1], "--help")) {
         usage();
@@ -186,13 +238,21 @@ int main(int argc, char **argv)
     password = read_password("AgentSSH password: ");
     if (!password) return 1;
     if (!net_init()) return 1;
+    login.host = host;
+    login.port = port;
+    login.password = password;
+    login.encrypt = encrypt;
     if (http_port) {
         /* The bridge opens its own sessions, one for each running request. */
-        result = http_serve(host, port, password, encrypt, http_port);
-    } else if (open_session(&server, host, port, password, encrypt)) {
-        if (!*command || !strcmp(command, "shell")) result = interactive(&server);
-        else result = run(&server, command);
-        net_close(&server);
+        result = http_serve(&login, http_port);
+    } else if (!*command || !strcmp(command, "shell")) {
+        result = interactive(&login);
+    } else {
+        Connection server;
+        if (open_session(&server, &login, 0)) {
+            result = run(&server, command);
+            net_close(&server);
+        }
     }
     net_cleanup();
     return result;

@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 
 static void Check(bool ok, string message)
 {
@@ -16,6 +17,85 @@ static int FreePort()
     using var socket = new TcpListener(IPAddress.Loopback, 0);
     socket.Start();
     return ((IPEndPoint)socket.LocalEndpoint).Port;
+}
+
+// Cut the connection after receiving a command, before acknowledging it.
+// Inspect the next session directly so even a successful replay fails the test.
+static async Task TestReconnect(bool bridge, CancellationToken token)
+{
+    using var listener = new TcpListener(IPAddress.Loopback, 0);
+    listener.Start();
+    int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+    var settings = new Settings { Http = bridge, HttpStart = FreePort() };
+    var device = settings.Merge(new Report("retry", port, "127.0.0.1", "", "", "", "", 0, false, false), false);
+    var states = Channel.CreateUnbounded<string>();
+    using var web = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{device.HttpPort}/") };
+    var client = new AsshClient(AsshClient.Locate(), device, settings, "loopback-test",
+        _ => { }, state => states.Writer.TryWrite(state));
+
+    async Task<HttpResponseMessage> Post(string command)
+    {
+        using var body = new StringContent(JsonSerializer.Serialize(new { command }), Encoding.UTF8, "application/json");
+        return await web.PostAsync("command", body, token);
+    }
+
+    async Task<StreamReader> Login(TcpClient peer, bool initial)
+    {
+        var stream = peer.GetStream();
+        var reader = new StreamReader(stream, leaveOpen: true);
+        await stream.WriteAsync("ASSH/1 PASSWORD\n"u8.ToArray(), token);
+        Check(await reader.ReadLineAsync(token) == "loopback-test", "Reconnect password");
+        await stream.WriteAsync("ASSH/1 READY\n"u8.ToArray(), token);
+        if (bridge || initial)
+        {
+            Check(await reader.ReadLineAsync(token) == (bridge ? "pwd" : "shell"), "Session setup");
+            await stream.WriteAsync("OK 1\n/"u8.ToArray(), token);
+        }
+        Check(await states.Reader.ReadAsync(token) == "Connected", "Reconnect ready");
+        return reader;
+    }
+
+    try
+    {
+        using var first = await listener.AcceptTcpClientAsync(token);
+        using var before = await Login(first, true);
+        Task<HttpResponseMessage>? failed = null;
+        if (bridge) failed = Post("echo once");
+        else await client.Send("echo once");
+        Check(await before.ReadLineAsync(token) == "echo once", "Initial command");
+        var elapsed = Stopwatch.StartNew();
+        first.Close();
+        Check(await states.Reader.ReadAsync(token) == "Reconnecting", "Lost session");
+        if (failed != null)
+        {
+            using var result = await failed;
+            Check(result.StatusCode == HttpStatusCode.BadGateway, "Interrupted command fails once");
+            using var offline = await Post("echo offline");
+            Check(offline.StatusCode == HttpStatusCode.ServiceUnavailable, "Do not queue while offline");
+        }
+        else await client.Send("echo offline");
+
+        using var interrupted = await listener.AcceptTcpClientAsync(token);
+        Check(elapsed.ElapsedMilliseconds >= 4800, "Retry was too early");
+        elapsed.Restart();
+        interrupted.Close(); // Transport dropped during the first reconnect.
+        using var retry = await listener.AcceptTcpClientAsync(token);
+        Check(elapsed.ElapsedMilliseconds >= 4800, "Failed retry must wait another five seconds");
+        using var after = await Login(retry, false);
+        Task<HttpResponseMessage>? next = null;
+        if (bridge) next = Post("echo next");
+        else await client.Send("echo next");
+        Check(await after.ReadLineAsync(token) == "echo next", "Do not replay interrupted or offline commands");
+        await retry.GetStream().WriteAsync("OK 4\nnext"u8.ToArray(), token);
+        if (next != null)
+        {
+            using var result = await next;
+            Check(result.IsSuccessStatusCode, "Reconnected HTTP bridge");
+        }
+        retry.Close();
+        Check(await states.Reader.ReadAsync(token) == "Reconnecting", "Idle socket loss");
+    }
+    finally { client.Stop(); await client.Completion.WaitAsync(TimeSpan.FromSeconds(5)); }
 }
 
 static Process Server(int port, string options)
@@ -50,6 +130,7 @@ static async Task<Report?> Discover()
 using var deadline = new CancellationTokenSource(60000);
 var token = deadline.Token;
 using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+await Task.WhenAll(TestReconnect(false, token), TestReconnect(true, token));
 foreach (bool encrypt in new[] { false, true })
 {
     int port = FreePort();

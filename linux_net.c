@@ -7,6 +7,7 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "assh.h"
@@ -25,7 +26,19 @@ static int attach(Connection *c, int fd)
     return 1;
 }
 
-int net_connect(Connection *c, const char *host, const char *port)
+static int connect_retry(int fd, const struct sockaddr *address, socklen_t length)
+{
+    int flags = fcntl(fd, F_GETFL), error;
+    socklen_t size = sizeof(error);
+    struct pollfd writable = {fd, POLLOUT, 0};
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK)) return 0;
+    if (connect(fd, address, length) &&
+        (errno != EINPROGRESS || poll(&writable, 1, 5000) <= 0 ||
+         getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) || error)) return 0;
+    return !fcntl(fd, F_SETFL, flags);
+}
+
+int net_connect(Connection *c, const char *host, const char *port, int retry)
 {
     struct addrinfo hints = {0}, *addresses, *p;
     int connected = 0;
@@ -36,7 +49,16 @@ int net_connect(Connection *c, const char *host, const char *port)
     for (p = addresses; p; p = p->ai_next) {
         int fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
         if (fd < 0) continue;
-        if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) {
+        if (retry ? connect_retry(fd, p->ai_addr, p->ai_addrlen)
+                  : connect(fd, p->ai_addr, p->ai_addrlen) == 0) {
+            int on = 1, idle = 30, interval = 5;
+            setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
+#ifdef __APPLE__
+            setsockopt(fd, IPPROTO_TCP, TCP_KEEPALIVE, &idle, sizeof(idle));
+#else
+            setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+#endif
+            setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval));
             connected = attach(c, fd);
             break;
         }
@@ -148,4 +170,26 @@ int net_wait(Connection **connections, int count, int *ready, int milliseconds)
     /* POLLHUP and POLLERR also mean a read will not block. */
     for (i = 0; i < count; ++i) ready[i] = fds[i].revents != 0;
     return 1;
+}
+
+uint64_t net_millis(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+int net_wait_input(Connection *server, int milliseconds)
+{
+    struct pollfd fds[2];
+    int n;
+    fds[0].fd = STDIN_FILENO;
+    fds[0].events = POLLIN;
+    fds[1].fd = server ? (int)server->handle : -1;
+    fds[1].events = POLLIN;
+    do {
+        n = poll(fds, 2, milliseconds);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0 || fds[1].revents) return -1;
+    return n != 0;
 }

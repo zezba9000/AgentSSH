@@ -220,6 +220,22 @@ they prompt only on a console; redirected input is never consumed as a
 password. An empty password is rejected. A wrong password closes the
 connection before any command runs.
 
+### Reconnecting
+
+After a successful startup, the shell and HTTP bridge wait five seconds
+after detecting a disconnect, then try to log in again. Each failed attempt
+starts another five-second wait. TCP keepalives help detect silent outages,
+which can take longer to notice than a closed socket. The client reuses the
+host, port, password and encryption setting. In cleartext mode every login
+sends the password in cleartext. Stop the client if the destination changes.
+Initial connection failures and one-shot commands still exit without retries.
+
+**An interrupted command or transfer is never replayed.** It may already
+have changed something on the server. Check the result before repeating it
+manually. The interactive shell starts in the server's starting directory
+after reconnecting. Use `pwd` to check it. The HTTP bridge retains its shared
+directory and synchronizes it when the next request arrives.
+
 ### Optional encryption
 
 From `dist\`, start the server in one terminal:
@@ -490,7 +506,11 @@ the native pair. Leave UDP 2222 on loopback available for those tests.
    Interactive tabs accept single-line commands and Up/Down history.
    **HTTP** launches each client with `--http` and makes its tab read-only.
    Commands, streamed output and replies appear there as the bridge prints them.
-6. Device settings lock while running. Devices discovered later wait for the
+6. Click the refresh arrow on a device tab to stop that client's current work
+   and launch a fresh client immediately. The tab keeps its output and history.
+   Other devices continue running. AgentManager keeps the password in memory
+   for these restarts until **Stop**. To change credentials, stop and start again.
+7. Device settings lock while running. Devices discovered later wait for the
    next Start. **Stop** closes the device tabs, managed clients and directory API.
    AgentManager saves devices, ports and options to `AgentManager/settings.json`
    under the user's local application data folder on exit. Passwords and
@@ -507,10 +527,9 @@ The listener returns JSON and closes the connection after one request.
 - `GET http://127.0.0.1:8080/devices` returns a `devices` array with system
   details, local and remote IP, per-device `enabled`, `useRemote` and `targetIp`,
   port, last report, NAT and encryption
-  flags, session state and HTTP assignment. `httpUrl` is null unless the
-  bridge has started. Use the individual [client API](#client-http-api)
-  for commands. Connection state tracks the client process and its startup
-  handshake. An idle bridge may detect a lost session only on its next request.
+  flags, session state and HTTP assignment. While a device is `Reconnecting`,
+  `connected` is false, `httpUrl` is null and console input is disabled.
+  Use the individual [client API](#client-http-api) for commands.
 
 ### LAN discovery and NAT
 
@@ -683,9 +702,12 @@ JSON response.
 
 Responses use `200` for success, `400` for an invalid request, `422` for a
 server command error, `502` if the AgentSSH connection fails, or `503` when
-16 requests are already running. Errors set `ok` to `false` and put the
-message in `output`. After a lost connection the bridge keeps running and
-logs in again for the next request.
+16 requests are already running or the bridge is reconnecting. Errors set
+`ok` to `false` and put the message in `output`. A stream that already started
+ends with an error event if its session fails. Healthy sessions stay available.
+If the last session is lost, the bridge keeps its HTTP port open, rejects new
+commands during recovery and [reconnects](#reconnecting) one session.
+Additional sessions open on demand.
 
 Use HTTP/1.1 with `Host: 127.0.0.1:PORT` or `localhost:PORT`. POST requires
 `Content-Type: application/json` and `Content-Length`. The bridge accepts one

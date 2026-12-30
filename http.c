@@ -33,8 +33,9 @@ static Slot slots[SESSIONS];
 static Connection listener;
 /* Every request starts in this directory. A cd request moves it. */
 static char cwd[PATH_CAP];
-static const char *login_host, *login_port, *login_password, *web_port;
-static int login_encrypt;
+static const Login *login;
+static const char *web_port;
+static uint64_t retry_at;
 /* Counts pump() calls, so an outer call can tell that a nested one ran. */
 static unsigned int passes;
 
@@ -260,6 +261,17 @@ static void drop(Slot *s)
     s->connected = 0;
 }
 
+/* One working session is enough to keep the bridge online. Extra sessions
+ * are replaced on demand, without a burst of simultaneous retry attempts. */
+static void lost(Slot *s)
+{
+    int i;
+    drop(s);
+    for (i = 0; i < SESSIONS; ++i)
+        if (slots[i].connected) return;
+    if (!retry_at) retry_at = retry_later();
+}
+
 /* Sends the result and frees the slot. reply is the command's final reply,
  * which may be s->output. A negative ok is a lost AgentSSH connection. */
 static void finish(Slot *s, int ok, const char *reply)
@@ -275,7 +287,7 @@ static void finish(Slot *s, int ok, const char *reply)
     }
     net_close(&s->web);
     s->state = IDLE;
-    if (ok < 0) drop(s);
+    if (ok < 0) lost(s);
 }
 
 /* The HTTP client went away. Closing the session stops its command. */
@@ -287,21 +299,31 @@ static void cancel(Slot *s)
     drop(s);
 }
 
+/* A retry only authenticates and reads the new session's directory.
+ * It never enters begin() or uses the previous request's command. */
+static int connect_slot(Slot *s, int retry)
+{
+    if (!open_session(&s->server, login, retry)) return 0;
+    if (!net_timeout(&s->server, 10000) ||
+        request(&s->server, "pwd", s->output, NULL, NULL) != 1 ||
+        strlen(s->output) >= PATH_CAP || !net_timeout(&s->server, 0)) {
+        net_close(&s->server);
+        fputs("AgentSSH connection failed.\n", stderr);
+        return 0;
+    }
+    s->connected = 1;
+    strcpy(s->cwd, s->output);
+    if (!*cwd) strcpy(cwd, s->cwd);
+    return 1;
+}
+
 /* Give the request a session that is in the shared directory.
  * 1: ready, 0: the reason is in s->output, -1: no connection. */
 static int session(Slot *s)
 {
     char line[PATH_CAP + 4];
     int ok;
-    if (!s->connected) {
-        if (!open_session(&s->server, login_host, login_port, login_password,
-                          login_encrypt)) return -1;
-        s->connected = 1;
-        if (request(&s->server, "pwd", s->output, NULL, NULL) != 1 ||
-            strlen(s->output) >= PATH_CAP) return -1;
-        strcpy(s->cwd, s->output);
-        if (!*cwd) strcpy(cwd, s->cwd);
-    }
+    if (!s->connected && !connect_slot(s, 0)) return -1;
     if (!strcmp(s->cwd, cwd)) return 1;
     snprintf(line, sizeof(line), "cd %s", cwd);
     ok = request(&s->server, line, s->output, NULL, NULL);
@@ -336,6 +358,16 @@ static void begin(Slot *s)
         s->state = IDLE;
         return;
     }
+    printf("assh> %s\n", s->command);
+    fflush(stdout);
+    if (retry_at) {
+        const char *reason = "AgentSSH is reconnecting. Command not sent.";
+        display_reply(0, reason);
+        respond(&s->web, "503 Service Unavailable", 0, reason);
+        net_close(&s->web);
+        s->state = IDLE;
+        return;
+    }
     s->stream = route == 2;
     s->collected.text = s->output;
     s->collected.length = 0;
@@ -346,8 +378,6 @@ static void begin(Slot *s)
         s->state = IDLE;
         return;
     }
-    printf("assh> %s\n", s->command);
-    fflush(stdout);
     s->state = BUSY;
     ok = session(s);
     if (ok == 1 && transfer_command(s->command, &args)) {
@@ -380,7 +410,7 @@ static void advance(Slot *s)
         /* "cd build && make" is a shell line that moves nothing, so ask. */
         int ok = request(&s->server, "pwd", frame, NULL, NULL);
         if (ok < 0) {
-            drop(s);
+            lost(s);
         } else if (ok && strlen(frame) < PATH_CAP) {
             strcpy(s->cwd, frame);
             strcpy(cwd, frame);
@@ -422,10 +452,33 @@ static int pump(int milliseconds)
     int ready[2 * SESSIONS + 1], count = 1, i;
     unsigned int pass = ++passes;
     time_t now;
+    if (retry_at) {
+        int wait = retry_wait(retry_at);
+        if (!wait) {
+            /* No slot has a live server. Slot zero already has a buffer and
+             * may have a pending HTTP header, but no running command. */
+            if (connect_slot(&slots[0], 1)) {
+                retry_at = 0;
+                reconnected();
+            } else {
+                retry_at = retry_later();
+            }
+        }
+        if (retry_at) {
+            wait = retry_wait(retry_at);
+            if (milliseconds < 0 || wait < milliseconds) milliseconds = wait;
+        }
+    }
     list[0] = &listener;
     owner[0] = NULL;
     for (i = 0; i < SESSIONS; ++i) {
         Slot *s = &slots[i];
+        /* An idle server never sends data. Readability means closure or
+         * a protocol error. Check it before a pending web request. */
+        if (s->connected && (s->state == IDLE || s->state == PENDING)) {
+            list[count] = &s->server;
+            owner[count++] = s;
+        }
         if (s->state != PENDING && s->state != RUNNING) continue;
         list[count] = &s->web;
         owner[count++] = s;
@@ -448,6 +501,7 @@ static int pump(int milliseconds)
         if (list[i] == &s->server) {
             if (s->state == RUNNING && (ready[i] || s->server.start < s->server.end))
                 advance(s);
+            else if (s->connected && ready[i]) lost(s);
         } else if (s->state == PENDING) {
             if (ready[i]) begin(s);
             else if (now - s->accepted >= REQUEST_WAIT) {
@@ -468,20 +522,13 @@ static void idle(void)
     pump(0);
 }
 
-int http_serve(const char *host, const char *port, const char *password, int encrypt,
-               const char *http_port)
+int http_serve(const Login *credentials, const char *http_port)
 {
-    login_host = host;
-    login_port = port;
-    login_password = password;
-    login_encrypt = encrypt;
+    login = credentials;
     web_port = http_port;
     /* Log in before listening, so a wrong password fails at startup. */
     slots[0].output = malloc(OUTPUT_MAX + 1);
-    if (!slots[0].output || session(&slots[0]) != 1) {
-        if (slots[0].connected) fputs("AgentSSH connection failed.\n", stderr);
-        return 1;
-    }
+    if (!slots[0].output || !connect_slot(&slots[0], 0)) return 1;
     if (!net_listen(&listener, "127.0.0.1", http_port)) {
         fprintf(stderr, "Cannot listen on 127.0.0.1:%s.\n", http_port);
         return 1;

@@ -25,7 +25,7 @@ typedef struct {
 
 int net_init(void);
 void net_cleanup(void);
-int net_connect(Connection *c, const char *host, const char *port);
+int net_connect(Connection *c, const char *host, const char *port, int retry);
 int net_listen(Connection *c, const char *address, const char *port);
 int net_accept(Connection *listener, Connection *c);
 int net_timeout(Connection *c, unsigned int milliseconds);
@@ -35,6 +35,10 @@ void net_close(Connection *c);
 /* Wait until a listed connection has data or was closed by its peer, setting
  * ready[i] for each. A negative time waits without limit. Returns 0 on error. */
 int net_wait(Connection **connections, int count, int *ready, int milliseconds);
+/* Monotonic time and shell input. An idle session has no unsolicited frames.
+ * 1: stdin ready (including EOF), 0: timeout, -1: lost session. */
+uint64_t net_millis(void);
+int net_wait_input(Connection *server, int milliseconds);
 int random_bytes(uint8_t *data, size_t length);
 
 /* AgentSSH transport only. HTTP continues to use ordinary loopback TCP. */
@@ -164,9 +168,15 @@ int fs_finish(TransferFile *file, int commit);
 int server_transfer(Connection *client, const char *cwd, const char *command, char *output);
 
 /* Client only. */
-/* Connects and logs in. Prints the reason and returns 0 on failure. */
-int open_session(Connection *server, const char *host, const char *port,
-                 const char *password, int encrypt);
+typedef struct {
+    const char *host, *port, *password;
+    int encrypt;
+} Login;
+int open_session(Connection *server, const Login *login, int retry);
+/* Schedule a fresh login only. Never retain a command for replay. */
+uint64_t retry_later(void);
+int retry_wait(uint64_t deadline);
+void reconnected(void);
 void display_reply(int ok, const char *output);
 /* Prints the output of a running command as it arrives (an OutputSink). */
 typedef struct {
@@ -175,7 +185,6 @@ typedef struct {
 void display_output(void *context, const char *text, size_t length);
 /* Ends the output and prints the final reply. */
 void display_end(Display *display, int ok, const char *output);
-int http_serve(const char *host, const char *port, const char *password, int encrypt,
-               const char *http_port);
+int http_serve(const Login *login, const char *http_port);
 
 #endif

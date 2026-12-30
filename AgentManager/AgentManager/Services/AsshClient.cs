@@ -10,7 +10,7 @@ internal sealed class AsshClient
 {
     private readonly Process process = new();
     private readonly bool http;
-    private bool ready;
+    private bool ready, started;
     private readonly Action<string> output, state;
     public Task Completion { get; private set; } = Task.CompletedTask;
 
@@ -62,7 +62,7 @@ internal sealed class AsshClient
         Completion = Monitor();
     }
 
-    private async Task Read(StreamReader reader, bool stdout)
+    private async Task ReadOutput(StreamReader reader)
     {
         char[] buffer = new char[4096];
         string prefix = "";
@@ -76,14 +76,32 @@ internal sealed class AsshClient
             if (received >= 65536) { received = 0; await Task.Delay(1); }
             string text = new(buffer, 0, n);
             output(text);
-            if (!stdout || ready) continue;
+            if (started) continue;
             prefix += text;
             if (prefix.Contains(http ? "AgentSSH HTTP API: " : "assh> ", StringComparison.Ordinal))
             {
-                ready = true;
+                started = ready = true;
                 state("Connected");
             }
             if (prefix.Length > 256) prefix = prefix[^128..];
+        }
+    }
+
+    private async Task ReadDiagnostics(StreamReader reader)
+    {
+        // Only native diagnostics signal a retry. Command stdout can contain
+        // arbitrary text, including prompts and connection messages.
+        while (await reader.ReadLineAsync() is { } line)
+        {
+            output(line + "\n");
+            if (line is "AgentSSH: reconnecting in 5 seconds." or "AgentSSH: reconnected.")
+            {
+                bool connected = line == "AgentSSH: reconnected.";
+                if (started && connected == ready) continue;
+                started = true;
+                ready = connected;
+                state(connected ? "Connected" : "Reconnecting");
+            }
         }
     }
 
@@ -91,7 +109,7 @@ internal sealed class AsshClient
     {
         try
         {
-            await Task.WhenAll(Read(process.StandardOutput, true), Read(process.StandardError, false),
+            await Task.WhenAll(ReadOutput(process.StandardOutput), ReadDiagnostics(process.StandardError),
                 process.WaitForExitAsync());
             state(process.ExitCode == 0 ? "Closed" : "Disconnected");
         }

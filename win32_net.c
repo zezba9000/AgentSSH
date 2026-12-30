@@ -1,6 +1,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mstcpip.h>
+#include <conio.h>
 
 #include "assh.h"
 
@@ -30,7 +32,26 @@ static int attach(Connection *c, SOCKET s)
     return 1;
 }
 
-int net_connect(Connection *c, const char *host, const char *port)
+/* Bound a retry on an unreachable network. Keep the normal blocking socket
+ * for the handshake and commands, including commands with long silent runs. */
+static int connect_retry(SOCKET s, const struct sockaddr *address, int length)
+{
+    u_long nonblocking = 1;
+    if (ioctlsocket(s, FIONBIO, &nonblocking)) return 0;
+    if (connect(s, address, length)) {
+        fd_set writable, failed;
+        struct timeval timeout = {5, 0};
+        if (WSAGetLastError() != WSAEWOULDBLOCK) return 0;
+        FD_ZERO(&writable);
+        FD_SET(s, &writable);
+        failed = writable;
+        if (select(0, NULL, &writable, &failed, &timeout) <= 0 || FD_ISSET(s, &failed)) return 0;
+    }
+    nonblocking = 0;
+    return !ioctlsocket(s, FIONBIO, &nonblocking);
+}
+
+int net_connect(Connection *c, const char *host, const char *port, int retry)
 {
     struct addrinfo hints = {0}, *addresses, *p;
     unsigned int number;
@@ -43,7 +64,11 @@ int net_connect(Connection *c, const char *host, const char *port)
         SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
         if (s == INVALID_SOCKET) break;
         ((struct sockaddr_in *)p->ai_addr)->sin_port = htons((u_short)number);
-        if (connect(s, p->ai_addr, (int)p->ai_addrlen) == 0) {
+        if (retry ? connect_retry(s, p->ai_addr, (int)p->ai_addrlen)
+                  : connect(s, p->ai_addr, (int)p->ai_addrlen) == 0) {
+            struct tcp_keepalive probes = {1, 30000, 5000};
+            DWORD bytes;
+            WSAIoctl(s, SIO_KEEPALIVE_VALS, &probes, sizeof(probes), NULL, 0, &bytes, NULL, NULL);
             connected = attach(c, s);
             break;
         }
@@ -124,4 +149,30 @@ int net_wait(Connection **connections, int count, int *ready, int milliseconds)
     for (i = 0; i < count; ++i)
         ready[i] = FD_ISSET((SOCKET)connections[i]->handle, &readable) != 0;
     return 1;
+}
+
+uint64_t net_millis(void) { return GetTickCount64(); }
+
+/* Winsock select cannot wait on a console or a redirected stdin pipe.
+ * Check both in short slices without taking over console line editing. */
+int net_wait_input(Connection *server, int milliseconds)
+{
+    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode, available;
+    int console = GetConsoleMode(input, &mode);
+    int pipe = GetFileType(input) == FILE_TYPE_PIPE;
+    uint64_t start = net_millis();
+    for (;;) {
+        int ready, wait = 100;
+        if (milliseconds >= 0) {
+            int left = milliseconds - (int)(net_millis() - start);
+            if (left <= 0) return 0;
+            if (left < wait) wait = left;
+        }
+        if (console ? _kbhit() : !pipe ||
+            !PeekNamedPipe(input, NULL, 0, NULL, &available, NULL) || available) return 1;
+        if (server) {
+            if (!net_wait(&server, 1, &ready, wait) || ready) return -1;
+        } else Sleep((DWORD)wait);
+    }
 }

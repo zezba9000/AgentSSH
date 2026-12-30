@@ -39,6 +39,20 @@
       <Setter Property="Background" Value="#304359"/>
       <Setter Property="BorderBrush" Value="#94ABC5"/>
     </Style>
+    <Style Selector="TabControl#Tabs TabItem.device">
+      <Setter Property="Padding" Value="12,5,5,5"/>
+    </Style>
+    <Style Selector="Button.reconnect">
+      <Setter Property="Width" Value="25"/>
+      <Setter Property="Height" Value="25"/>
+      <Setter Property="MinWidth" Value="0"/>
+      <Setter Property="MinHeight" Value="0"/>
+      <Setter Property="Padding" Value="5"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Foreground" Value="#94F3DC"/>
+    </Style>
     <Style Selector="TabControl#Tabs TabItem:selected">
       <Setter Property="Background" Value="#153A39"/>
       <Setter Property="BorderBrush" Value="#74E6C9"/>
